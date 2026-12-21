@@ -82,6 +82,7 @@
     if (!el) throw new Error("FileUpload: no element for target");
     var threshold = opts.multipartFrom == null ? 100 * MB : opts.multipartFrom;
     var PART_SIZE = 8 * MB;
+    var sizes = new Map(); // S3 key -> {size, sizeSig} from create
     var mode = opts.mode || "dashboard";
     var files = new Map(); // requested key (the Uppy file id) -> file
 
@@ -148,11 +149,19 @@
             req.method === "PUT" ? "put" : "create",
             { name: file.name, type: file.type || "application/octet-stream", size: file.size },
             opts.messages
-          );
+          ).then(function (signed) {
+            // create answers the sealed size every part request must carry.
+            if (signed && signed.sizeSig) sizes.set(signed.key, signed);
+            return signed;
+          });
         }
         var body = { key: req.key, uploadId: req.uploadId };
         if (req.method === "PUT") {
+          var sealed = sizes.get(req.key);
+          if (!sealed) return Promise.reject(new Error("unknown upload"));
           body.partNumber = req.partNumber;
+          body.size = sealed.size;
+          body.sizeSig = sealed.sizeSig;
           return post(endpoint, "part", body, opts.messages);
         }
         var op = { GET: "list", POST: "complete", DELETE: "abort" }[req.method];
@@ -164,6 +173,7 @@
     uppy.on("upload-success", function (file, response) {
       files.delete(file.id);
       var key = response && response.body && response.body.key;
+      if (key) sizes.delete(key);
       el.dispatchEvent(
         new CustomEvent("file-upload:done", {
           bubbles: true,

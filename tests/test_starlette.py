@@ -33,8 +33,12 @@ def test_routes(client):
     assert r.status_code == 200 and r.json()["key"].startswith("p/")
     assert r.headers["cache-control"] == "no-store"
     r = client.post(f"/uploads/{t}/s3/create", json={"name": "a.zip", "size": 10})
-    key = r.json()["key"]
-    r = client.post(f"/uploads/{t}/s3/part", json={"key": key, "uploadId": "U", "partNumber": 1})
+    created = r.json()
+    key = created["key"]
+    sealed = {"size": created["size"], "sizeSig": created["sizeSig"]}
+    r = client.post(
+        f"/uploads/{t}/s3/part", json={"key": key, "uploadId": "U", "partNumber": 1, **sealed}
+    )
     assert r.status_code == 200 and "partNumber=1" in r.json()["url"]
     for op in ("list", "abort"):
         assert client.post(f"/uploads/{t}/s3/{op}", json={"key": key, "uploadId": "U"}).is_success

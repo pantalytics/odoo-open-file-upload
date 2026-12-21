@@ -41,6 +41,8 @@ Refusals raise ``SignRefused`` with one of: ``bad_request``, ``bad_key``,
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import secrets
 import unicodedata
 from collections.abc import Callable, Mapping
@@ -146,21 +148,21 @@ class Signer:
         """Bytes already stored under the grant's prefix."""
         return sum(size for _, size in self.bucket.list_objects(grant.prefix))
 
-    def _new_key(
-        self, grant: tokens.Grant, body: Mapping[str, Any], size: int | None = None
-    ) -> str:
-        # A multipart key carries the declared size (`<hex>.<size>/<name>`), so
-        # each part URL can sign its exact length without any state here.
-        folder = secrets.token_hex(8) + (f".{size}" if size is not None else "")
-        return f"{grant.prefix}{folder}/{safe_name(_str(body, 'name', 1024))}"
+    def _new_key(self, grant: tokens.Grant, body: Mapping[str, Any]) -> str:
+        return f"{grant.prefix}{secrets.token_hex(8)}/{safe_name(_str(body, 'name', 1024))}"
 
-    @staticmethod
-    def _declared_size(key: str) -> int:
-        folder = key.rsplit("/", 2)[-2] if "/" in key else ""
-        _, dot, size = folder.partition(".")
-        if not dot or not size.isdigit():
-            raise SignRefused("bad_key", "key was not made by create")
-        return int(size)
+    def _size_sig(self, key: str, size: int) -> str:
+        # The declared size of a multipart upload travels with the browser,
+        # sealed, so each part URL can sign its exact length without state here.
+        msg = f"part-size\n{key}\n{size}".encode()
+        return hmac.new(self._secret, msg, hashlib.sha256).hexdigest()
+
+    def _declared_size(self, key: str, body: Mapping[str, Any]) -> int:
+        size = _int(body, "size", 1)
+        sig = _str(body, "sizeSig", 128)
+        if not hmac.compare_digest(sig, self._size_sig(key, size)):
+            raise SignRefused("bad_request", "size is not the one create signed")
+        return size
 
     def _key(self, grant: tokens.Grant, body: Mapping[str, Any]) -> str:
         key = _str(body, "key")
@@ -202,15 +204,21 @@ class Signer:
         self._fits(grant, size)
         if -(-size // PART_SIZE) > MAX_PARTS:
             raise SignRefused("too_large", f"over {MAX_PARTS} parts of {PART_SIZE} bytes")
-        key = self._new_key(grant, body, size)
+        key = self._new_key(grant, body)
         url = self.bucket.presign("POST", key, self.url_expires, query={"uploads": ""})
-        return {"method": "POST", "url": url, "key": key}
+        # `size` and `sizeSig` come back with every part request (upload.js).
+        sig = self._size_sig(key, size)
+        return {"method": "POST", "url": url, "key": key, "size": size, "sizeSig": sig}
 
     def part(self, token: str, body: Mapping[str, Any]) -> dict[str, Any]:
-        """Sign one UploadPart bound to its length; ``body``: ``{key, uploadId, partNumber}``."""
+        """Sign one UploadPart bound to its length.
+
+        ``body``: ``{key, uploadId, partNumber, size, sizeSig}``, the last two as
+        ``create`` answered them.
+        """
         grant = self.grant(token)
         key = self._key(grant, body)
-        size = self._declared_size(key)
+        size = self._declared_size(key, body)
         parts = -(-size // PART_SIZE)
         number = _int(body, "partNumber", 1, parts)
         length = PART_SIZE if number < parts else size - (parts - 1) * PART_SIZE

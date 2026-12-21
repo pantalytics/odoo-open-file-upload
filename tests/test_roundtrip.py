@@ -97,11 +97,14 @@ def test_signer_flow_like_uppy(bucket):
         token, {"name": "backup.zip", "type": "application/zip", "size": len(data)}
     )
     key = created["key"]
+    sealed = {"size": created["size"], "sizeSig": created["sizeSig"]}
     _, body, _ = http("POST", created["url"], b"", {"content-type": "application/zip"})
     upload_id = re.search(rb"<UploadId>([^<]+)</UploadId>", body).group(1).decode()
     etags = []
     for n, start in enumerate(range(0, len(data), PART_SIZE), start=1):
-        url = signer.part(token, {"key": key, "uploadId": upload_id, "partNumber": n})["url"]
+        url = signer.part(token, {"key": key, "uploadId": upload_id, "partNumber": n, **sealed})[
+            "url"
+        ]
         etags.append(http("PUT", url, data[start : start + PART_SIZE])[2]["ETag"])
     listed = signer.list(token, {"key": key, "uploadId": upload_id})["url"]
     assert http("GET", listed)[1].count(b"<Part>") == 2
@@ -128,10 +131,12 @@ def test_parts_are_bound_to_the_declared_size(bucket):
     token = issue(SECRET, owner="m1", prefix="batches/t2/", max_total_bytes=100 * MiB, ttl=600)
     created = signer.create(token, {"name": "x.bin", "size": 6 * MiB})
     upload_id = bucket.create_multipart(created["key"])
-    url = signer.part(token, {"key": created["key"], "uploadId": upload_id, "partNumber": 1})
+    sealed = {"size": created["size"], "sizeSig": created["sizeSig"]}
+    body = {"key": created["key"], "uploadId": upload_id, **sealed}
+    url = signer.part(token, {**body, "partNumber": 1})
     assert "content-length" in url["url"].lower()  # signed, so a real bucket refuses other sizes
     with pytest.raises(SignRefused) as exc:
-        signer.part(token, {"key": created["key"], "uploadId": upload_id, "partNumber": 2})
+        signer.part(token, {**body, "partNumber": 2})
     assert exc.value.reason == "bad_request"
 
 
