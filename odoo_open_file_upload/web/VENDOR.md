@@ -27,4 +27,6 @@ The bundle is served by the product itself: no CDN at runtime.
 To update: `npm pack uppy@<version>`, copy `package/dist/uppy.min.js`,
 `package/dist/uppy.min.css` and `package/LICENSE` here, update this file, and
 check `upload.js` against that version's `@uppy/aws-s3` (`signRequest`, the
-request shapes in `s3-client/types.ts`).
+request shapes in `s3-client/types.ts`, and that the `headers` it returns are
+sent with the request: `x-amz-acl: private` is signed, so a request without it
+fails). `tests/test_upload_js.py` pins that last part in the bundle.

@@ -18,16 +18,19 @@ global.document = { querySelector: () => el, createElement: () => ({}) };
 global.CustomEvent = class { constructor(type, init) { this.type = type; this.detail = init.detail; } };
 global.fetch = (url, init) => {
   calls.push({ url, body: JSON.parse(init.body) });
-  return Promise.resolve({ ok: true, json: () => Promise.resolve({ url: "signed", key: "p/k", size: 9, sizeSig: "S" }) });
+  const op = url.split("/").pop();
+  const acl = op === "put" || op === "create" ? { headers: { "x-amz-acl": "private" } } : {};
+  return Promise.resolve({ ok: true, json: () => Promise.resolve({ url: "signed", key: "p/k", size: 9, sizeSig: "S", ...acl }) });
 };
 eval(fs.readFileSync(path, "utf8"));
 window.FileUpload.mount("#drop", { endpoint: "/uploads/T/s3/" });
 const file = { id: "uppy-a/pdf-1", name: "a.pdf", type: "application/pdf", size: 5 };
 const key = s3opts.generateObjectKey(file);
 (async () => {
-  await s3opts.signRequest({ method: "PUT", key });
-  await s3opts.signRequest({ method: "POST", key });
-  await s3opts.signRequest({ method: "PUT", key: "p/k", uploadId: "U", partNumber: 2 });
+  const sent = {};
+  sent.put = await s3opts.signRequest({ method: "PUT", key });
+  sent.create = await s3opts.signRequest({ method: "POST", key });
+  sent.part = await s3opts.signRequest({ method: "PUT", key: "p/k", uploadId: "U", partNumber: 2 });
   await s3opts.signRequest({ method: "GET", key: "p/k", uploadId: "U" });
   await s3opts.signRequest({ method: "POST", key: "p/k", uploadId: "U" });
   await s3opts.signRequest({ method: "DELETE", key: "p/k", uploadId: "U" });
@@ -43,6 +46,8 @@ const key = s3opts.generateObjectKey(file);
   }
   console.log(JSON.stringify({
     calls, refused, events, said,
+    // What Uppy's send() spreads into the request's headers.
+    headers: Object.fromEntries(Object.entries(sent).map(([k, v]) => [k, v.headers || {}])),
     multipartSmall: s3opts.shouldUseMultipart({ size: 100 * 1024 * 1024 }),
     multipartBig: s3opts.shouldUseMultipart({ size: 100 * 1024 * 1024 + 1 }),
   }));

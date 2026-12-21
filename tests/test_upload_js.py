@@ -12,6 +12,7 @@ import pytest
 from odoo_open_file_upload import web
 
 HARNESS = Path(__file__).with_name("upload_js_harness.js")
+PRIVATE = {"x-amz-acl": "private"}
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
@@ -41,3 +42,18 @@ def test_dispatch():
     ]
     assert result["said"] == [["too_large", "too_large"], ["too_large", "That file is too big."]]
     assert (result["multipartSmall"], result["multipartBig"]) == (False, True)
+    # The signer's headers come back to Uppy untouched, for put and create.
+    assert result["headers"] == {"put": PRIVATE, "create": PRIVATE, "part": {}}
+
+
+def test_uppy_sends_the_signed_headers():
+    """Pin the vendored @uppy/aws-s3: its request carries signRequest's headers.
+
+    ``send`` takes ``headers`` from what ``signRequest`` returned and ``xhr``
+    spreads them over the request's own. Read from the bundle, so an Uppy
+    update that changes this fails here (see web/VENDOR.md).
+    """
+    bundle = (web.path() / "vendor" / "uppy" / "uppy.min.js").read_text(encoding="utf-8")
+    assert "async send(e,{url:t,key:i,headers:o,fields:n}" in bundle
+    assert "contentType:p,headers:o})" in bundle
+    assert 'headers:{...a?{"Content-Type":a}:{},...u}' in bundle

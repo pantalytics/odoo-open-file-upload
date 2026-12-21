@@ -37,7 +37,8 @@ def test_put_signs_length_under_prefix(signer):
     assert out["method"] == "PUT"
     assert out["key"].startswith("batches/b1/") and out["key"].endswith("/factuur 1.pdf")
     params = q(out["url"])
-    assert params["X-Amz-SignedHeaders"] == "content-length;host"
+    assert params["X-Amz-SignedHeaders"] == "content-length;host;x-amz-acl"
+    assert out["headers"] == {"x-amz-acl": "private"}
     assert params["X-Amz-Expires"] == "900"
     assert urlsplit(out["url"]).path == "/uploads/" + out["key"].replace(" ", "%20")
 

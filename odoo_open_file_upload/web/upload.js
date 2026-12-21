@@ -150,6 +150,9 @@
             { name: file.name, type: file.type || "application/octet-stream", size: file.size },
             opts.messages
           ).then(function (signed) {
+            // Returned as is: Uppy sends `signed.headers` with the request.
+            // They hold `x-amz-acl: private`, which the URL signs; without it
+            // the bucket refuses the request.
             // create answers the sealed size every part request must carry.
             if (signed && signed.sizeSig) sizes.set(signed.key, signed);
             return signed;

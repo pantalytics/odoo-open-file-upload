@@ -127,3 +127,12 @@ def test_credentials_repr_hides_secret():
 def test_naive_datetime_refused():
     with pytest.raises(ValueError, match="naive_datetime"):
         presign(CREDS, "GET", f"{HOST}/k", expires=60, now=dt.datetime(2013, 5, 24))
+
+
+def test_presign_signs_every_given_header():
+    """``x-amz-acl`` given is listed in X-Amz-SignedHeaders, and its value is signed."""
+    url = f"{HOST}/test.txt"
+    private = presign(CREDS, "PUT", url, expires=60, headers={"x-amz-acl": "private"}, now=WHEN)
+    public = presign(CREDS, "PUT", url, expires=60, headers={"x-amz-acl": "public-read"}, now=WHEN)
+    assert "X-Amz-SignedHeaders=host%3Bx-amz-acl" in private
+    assert private.rsplit("X-Amz-Signature=", 1)[1] != public.rsplit("X-Amz-Signature=", 1)[1]

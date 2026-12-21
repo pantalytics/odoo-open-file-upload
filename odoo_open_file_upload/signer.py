@@ -35,6 +35,12 @@ Caps:
   stored, so together they can pass the cap by what is still in flight; call
   ``check`` before using a file.
 
+The answers of ``put`` and ``create`` carry ``headers``: ``x-amz-acl:
+private``, signed into the URL. Uppy sends them as given; a client that drops
+the header or asks for ``public-read`` fails the signature, so nobody holding a
+token can make an uploaded object readable to the world (measured on Hetzner,
+see the README).
+
 Refusals raise ``SignRefused`` with one of: ``bad_request``, ``bad_key``,
 ``too_large``, ``over_budget``, ``use_multipart``, ``unknown_operation``.
 """
@@ -49,7 +55,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from . import tokens
-from .bucket import Bucket, BucketError
+from .bucket import PRIVATE, Bucket, BucketError
 
 __all__ = ["OPERATIONS", "SignRefused", "Signer", "safe_name"]
 
@@ -194,7 +200,7 @@ class Signer:
         self._fits(grant, size)
         key = self._new_key(grant, body)
         url = self.bucket.presign_put(key, self.url_expires, content_length=size)
-        return {"method": "PUT", "url": url, "key": key, "headers": {}}
+        return {"method": "PUT", "url": url, "key": key, "headers": dict(PRIVATE)}
 
     def create(self, token: str, body: Mapping[str, Any]) -> dict[str, Any]:
         """Sign CreateMultipartUpload; ``body``: ``{name, type, size}``."""
@@ -205,10 +211,11 @@ class Signer:
         if -(-size // PART_SIZE) > MAX_PARTS:
             raise SignRefused("too_large", f"over {MAX_PARTS} parts of {PART_SIZE} bytes")
         key = self._new_key(grant, body)
-        url = self.bucket.presign("POST", key, self.url_expires, query={"uploads": ""})
+        url = self.bucket.presign_create(key, self.url_expires)
         # `size` and `sizeSig` come back with every part request (upload.js).
         sig = self._size_sig(key, size)
-        return {"method": "POST", "url": url, "key": key, "size": size, "sizeSig": sig}
+        out = {"method": "POST", "url": url, "key": key, "headers": dict(PRIVATE)}
+        return {**out, "size": size, "sizeSig": sig}
 
     def part(self, token: str, body: Mapping[str, Any]) -> dict[str, Any]:
         """Sign one UploadPart bound to its length.
