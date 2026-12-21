@@ -21,7 +21,7 @@
 
   var MB = 1024 * 1024;
 
-  function post(endpoint, op, body) {
+  function post(endpoint, op, body, messages) {
     return fetch(endpoint.replace(/\/$/, "") + "/" + op, {
       method: "POST",
       credentials: "same-origin",
@@ -31,8 +31,9 @@
       return resp.json().then(
         function (data) {
           if (!resp.ok) {
-            var err = new Error(data.error || "refused");
-            err.reason = data.error || "refused";
+            var reason = data.error || "refused";
+            var err = new Error((messages && messages[reason]) || reason);
+            err.reason = reason;
             throw err;
           }
           return data;
@@ -58,6 +59,9 @@
    *   maxNumberOfFiles    (optional)
    *   allowedFileTypes    e.g. [".zip"] (optional)
    *   note                text under the drop zone (optional)
+   *   messages            {reason: text}: what a person reads when the signer
+   *                       refuses, e.g. {too_large: "That file is too big."};
+   *                       without one Uppy shows the reason word (optional)
    *   locale              an Uppy locale object (optional)
    *   uppy                extra options for the Uppy core (optional)
    *
@@ -126,20 +130,21 @@
           }
           var file = files.get(req.key);
           if (!file) return Promise.reject(new Error("unknown file"));
-          return post(endpoint, req.method === "PUT" ? "put" : "create", {
-            name: file.name,
-            type: file.type || "application/octet-stream",
-            size: file.size,
-          });
+          return post(
+            endpoint,
+            req.method === "PUT" ? "put" : "create",
+            { name: file.name, type: file.type || "application/octet-stream", size: file.size },
+            opts.messages
+          );
         }
         var body = { key: req.key, uploadId: req.uploadId };
         if (req.method === "PUT") {
           body.partNumber = req.partNumber;
-          return post(endpoint, "part", body);
+          return post(endpoint, "part", body, opts.messages);
         }
         var op = { GET: "list", POST: "complete", DELETE: "abort" }[req.method];
         if (!op) return Promise.reject(new Error("unsupported"));
-        return post(endpoint, op, body);
+        return post(endpoint, op, body, opts.messages);
       },
     });
 

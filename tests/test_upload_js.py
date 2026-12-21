@@ -33,4 +33,5 @@ def test_dispatch():
     assert result["events"] == [
         {"type": "file-upload:done", "detail": {"key": "p/k", "name": "a.pdf", "size": 5}}
     ]
+    assert result["said"] == [["too_large", "too_large"], ["too_large", "That file is too big."]]
     assert (result["multipartSmall"], result["multipartBig"]) == (False, True)

@@ -34,8 +34,15 @@ const key = s3opts.generateObjectKey(file);
   let refused = false;
   try { await s3opts.signRequest({ method: "DELETE", key }); } catch (e) { refused = true; }
   handlers["upload-success"](file, { body: { key: "p/k" } });
+  global.fetch = () => Promise.resolve({ ok: false, json: () => Promise.resolve({ error: "too_large" }) });
+  const said = [];
+  for (const messages of [undefined, { too_large: "That file is too big." }]) {
+    window.FileUpload.mount("#drop", { endpoint: "/uploads/T/s3", messages });
+    s3opts.generateObjectKey(file);
+    try { await s3opts.signRequest({ method: "PUT", key }); } catch (e) { said.push([e.reason, e.message]); }
+  }
   console.log(JSON.stringify({
-    calls, refused, events,
+    calls, refused, events, said,
     multipartSmall: s3opts.shouldUseMultipart({ size: 100 * 1024 * 1024 }),
     multipartBig: s3opts.shouldUseMultipart({ size: 100 * 1024 * 1024 + 1 }),
   }));
