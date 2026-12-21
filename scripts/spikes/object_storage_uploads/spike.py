@@ -29,7 +29,11 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+# From a checkout, measure the package beside it; run on its own (as the ops
+# workflows do), measure the installed one.
+_REPO = Path(__file__).resolve().parents
+if len(_REPO) > 3 and (_REPO[3] / "odoo_open_file_upload").is_dir():
+    sys.path.insert(0, str(_REPO[3]))
 
 import boto3
 from botocore.config import Config
