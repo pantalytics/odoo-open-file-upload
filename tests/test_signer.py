@@ -92,7 +92,22 @@ def test_create_then_part_list_abort(signer):
     created = signer.create(t, {"name": "backup.zip", "type": "application/zip", "size": 90 * MiB})
     assert created["method"] == "POST" and "uploads" in q(created["url"])
     key = created["key"]
-    part = signer.part(t, {"key": key, "uploadId": "U1", "partNumber": 7})
+    sealed = {"size": created["size"], "sizeSig": created["sizeSig"]}
+    part = signer.part(t, {"key": key, "uploadId": "U1", "partNumber": 7, **sealed})
+    assert "content-length" in part["url"].lower()
+    with pytest.raises(SignRefused):  # a size create did not sign
+        signer.part(
+            t,
+            {
+                "key": key,
+                "uploadId": "U1",
+                "partNumber": 7,
+                "size": 91 * MiB,
+                "sizeSig": created["sizeSig"],
+            },
+        )
+    with pytest.raises(SignRefused):  # 90 MiB is 12 parts of 8 MiB
+        signer.part(t, {"key": key, "uploadId": "U1", "partNumber": 13, **sealed})
     assert q(part["url"])["partNumber"] == "7" and q(part["url"])["uploadId"] == "U1"
     assert q(signer.list(t, {"key": key, "uploadId": "U1"})["url"])["uploadId"] == "U1"
     assert signer.abort(t, {"key": key, "uploadId": "U1"})["method"] == "DELETE"

@@ -28,7 +28,13 @@ def test_dispatch():
     assert ops == ["put", "create", "part", "list", "complete", "abort"]
     assert all(c["url"].startswith("/uploads/T/s3/") for c in result["calls"])
     assert result["calls"][0]["body"] == {"name": "a.pdf", "type": "application/pdf", "size": 5}
-    assert result["calls"][2]["body"] == {"key": "p/k", "uploadId": "U", "partNumber": 2}
+    assert result["calls"][2]["body"] == {
+        "key": "p/k",
+        "uploadId": "U",
+        "partNumber": 2,
+        "size": 9,
+        "sizeSig": "S",
+    }
     assert result["refused"] is True
     assert result["events"] == [
         {"type": "file-upload:done", "detail": {"key": "p/k", "name": "a.pdf", "size": 5}}

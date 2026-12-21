@@ -18,7 +18,7 @@ global.document = { querySelector: () => el, createElement: () => ({}) };
 global.CustomEvent = class { constructor(type, init) { this.type = type; this.detail = init.detail; } };
 global.fetch = (url, init) => {
   calls.push({ url, body: JSON.parse(init.body) });
-  return Promise.resolve({ ok: true, json: () => Promise.resolve({ url: "signed", key: "p/k" }) });
+  return Promise.resolve({ ok: true, json: () => Promise.resolve({ url: "signed", key: "p/k", size: 9, sizeSig: "S" }) });
 };
 eval(fs.readFileSync(path, "utf8"));
 window.FileUpload.mount("#drop", { endpoint: "/uploads/T/s3/" });
