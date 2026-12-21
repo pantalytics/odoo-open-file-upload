@@ -81,6 +81,7 @@
     var el = typeof target === "string" ? document.querySelector(target) : target;
     if (!el) throw new Error("FileUpload: no element for target");
     var threshold = opts.multipartFrom == null ? 100 * MB : opts.multipartFrom;
+    var PART_SIZE = 8 * MB;
     var mode = opts.mode || "dashboard";
     var files = new Map(); // requested key (the Uppy file id) -> file
 
@@ -125,6 +126,10 @@
     uppy.use(U.AwsS3, {
       shouldUseMultipart: function (file) {
         return (file.size || 0) > threshold;
+      },
+      // Each part URL is signed for exactly this length (signer.PART_SIZE).
+      getChunkSize: function () {
+        return PART_SIZE;
       },
       generateObjectKey: function (file) {
         files.set(file.id, file);

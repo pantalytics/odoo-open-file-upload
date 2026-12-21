@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from odoo_open_file_upload import Bucket, BucketError, Signer, SignRefused, issue
+from odoo_open_file_upload.signer import PART_SIZE
 
 MiB = 1 << 20
 SECRET = b"r" * 32
@@ -99,11 +100,11 @@ def test_signer_flow_like_uppy(bucket):
     _, body, _ = http("POST", created["url"], b"", {"content-type": "application/zip"})
     upload_id = re.search(rb"<UploadId>([^<]+)</UploadId>", body).group(1).decode()
     etags = []
-    for n, start in enumerate(range(0, len(data), 5 * MiB), start=1):
+    for n, start in enumerate(range(0, len(data), PART_SIZE), start=1):
         url = signer.part(token, {"key": key, "uploadId": upload_id, "partNumber": n})["url"]
-        etags.append(http("PUT", url, data[start : start + 5 * MiB])[2]["ETag"])
+        etags.append(http("PUT", url, data[start : start + PART_SIZE])[2]["ETag"])
     listed = signer.list(token, {"key": key, "uploadId": upload_id})["url"]
-    assert http("GET", listed)[1].count(b"<Part>") == 3
+    assert http("GET", listed)[1].count(b"<Part>") == 2
     done = signer.complete(token, {"key": key, "uploadId": upload_id})["url"]
     xml = "".join(
         f"<Part><PartNumber>{n}</PartNumber><ETag>{e}</ETag></Part>" for n, e in enumerate(etags, 1)
@@ -121,14 +122,27 @@ def test_signer_flow_like_uppy(bucket):
     assert exc.value.reason == "over_budget"
 
 
-def test_complete_over_cap_aborts_in_bucket(bucket):
+def test_parts_are_bound_to_the_declared_size(bucket):
+    """A client that declared 6 MiB gets one part URL, signed for 6 MiB, and no more."""
     signer = Signer(bucket, SECRET, max_file_bytes=6 * MiB)
     token = issue(SECRET, owner="m1", prefix="batches/t2/", max_total_bytes=100 * MiB, ttl=600)
-    created = signer.create(token, {"name": "x.bin", "size": 6 * MiB})  # the client lies
+    created = signer.create(token, {"name": "x.bin", "size": 6 * MiB})
     upload_id = bucket.create_multipart(created["key"])
-    for n in (1, 2):
-        url = signer.part(token, {"key": created["key"], "uploadId": upload_id, "partNumber": n})
-        http("PUT", url["url"], b"0" * (5 * MiB))
+    url = signer.part(token, {"key": created["key"], "uploadId": upload_id, "partNumber": 1})
+    assert "content-length" in url["url"].lower()  # signed, so a real bucket refuses other sizes
+    with pytest.raises(SignRefused) as exc:
+        signer.part(token, {"key": created["key"], "uploadId": upload_id, "partNumber": 2})
+    assert exc.value.reason == "bad_request"
+
+
+def test_complete_over_cap_aborts_in_bucket(bucket):
+    """The measure at complete stays as a second line: parts that slipped past are refused."""
+    signer = Signer(bucket, SECRET, max_file_bytes=6 * MiB)
+    token = issue(SECRET, owner="m1", prefix="batches/t2/", max_total_bytes=100 * MiB, ttl=600)
+    created = signer.create(token, {"name": "x.bin", "size": 6 * MiB})
+    upload_id = bucket.create_multipart(created["key"])
+    for n in (1, 2):  # uploaded around the signer, straight with the bucket's own keys
+        http("PUT", bucket.sign_part(created["key"], upload_id, n, 600), b"0" * (5 * MiB))
     with pytest.raises(SignRefused) as exc:
         signer.complete(token, {"key": created["key"], "uploadId": upload_id})
     assert exc.value.reason == "too_large"

@@ -41,11 +41,11 @@ from botocore.config import Config  # noqa: E402
 from odoo_open_file_upload import Bucket  # noqa: E402
 from odoo_open_file_upload.zip_ranged import list_members, open_at_url  # noqa: E402
 
-PART = 5 * 1024 * 1024  # S3's smallest part, the last excepted
+PART = 8 * 1024 * 1024  # the signer's PART_SIZE; S3's smallest is 5 MiB
 OPENER = urllib.request.build_opener()
 
 
-# moto checks no signatures: ``--moto`` reports the two claims that rest on
+# moto checks no signatures: ``--moto`` reports the claims that rest on
 # them as SKIP instead of failing, which proves the script, not a provider.
 MOTO = "--moto" in sys.argv[1:]
 
@@ -123,9 +123,20 @@ def main():
         blob = buf.getvalue()
         upload_id = bucket.create_multipart(key, "application/zip")
         for n, start in enumerate(range(0, len(blob), PART), start=1):
-            status, _, headers = http(
-                "PUT", bucket.sign_part(key, upload_id, n, 3600), blob[start : start + PART]
+            chunk = blob[start : start + PART]
+            # Each part URL signs its length, as Signer.part does.
+            url = bucket.sign_part(
+                key, upload_id, n, 3600, headers={"content-length": str(len(chunk))}
             )
+            if n == 1:
+                status, _, _ = http("PUT", url, chunk + b"x")
+                check(
+                    "a size-bound part is refused at the wrong size",
+                    status == 403,
+                    status,
+                    signature=True,
+                )
+            status, _, headers = http("PUT", url, chunk)
             check(f"presigned part {n} accepted", status == 200 and headers.get("etag"), status)
         parts = bucket.list_parts(key, upload_id)
         check("ListParts measures what arrived", sum(p.size for p in parts) == len(blob))

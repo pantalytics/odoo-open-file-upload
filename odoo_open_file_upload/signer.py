@@ -54,6 +54,8 @@ __all__ = ["OPERATIONS", "SignRefused", "Signer", "safe_name"]
 OPERATIONS = ("put", "create", "part", "list", "complete", "abort")
 MAX_SINGLE_PUT = 5 << 30  # S3's limit for one PutObject
 MAX_PARTS = 10000
+PART_SIZE = 8 << 20
+"""Every part but the last is exactly this long; each part URL signs its length."""
 
 _STATUS = {
     "bad_request": 400,
@@ -144,8 +146,21 @@ class Signer:
         """Bytes already stored under the grant's prefix."""
         return sum(size for _, size in self.bucket.list_objects(grant.prefix))
 
-    def _new_key(self, grant: tokens.Grant, body: Mapping[str, Any]) -> str:
-        return f"{grant.prefix}{secrets.token_hex(8)}/{safe_name(_str(body, 'name', 1024))}"
+    def _new_key(
+        self, grant: tokens.Grant, body: Mapping[str, Any], size: int | None = None
+    ) -> str:
+        # A multipart key carries the declared size (`<hex>.<size>/<name>`), so
+        # each part URL can sign its exact length without any state here.
+        folder = secrets.token_hex(8) + (f".{size}" if size is not None else "")
+        return f"{grant.prefix}{folder}/{safe_name(_str(body, 'name', 1024))}"
+
+    @staticmethod
+    def _declared_size(key: str) -> int:
+        folder = key.rsplit("/", 2)[-2] if "/" in key else ""
+        _, dot, size = folder.partition(".")
+        if not dot or not size.isdigit():
+            raise SignRefused("bad_key", "key was not made by create")
+        return int(size)
 
     def _key(self, grant: tokens.Grant, body: Mapping[str, Any]) -> str:
         key = _str(body, "key")
@@ -183,17 +198,29 @@ class Signer:
         """Sign CreateMultipartUpload; ``body``: ``{name, type, size}``."""
         grant = self.grant(token)
         self._content_type(body)
-        self._fits(grant, _int(body, "size", 0))
-        key = self._new_key(grant, body)
+        size = _int(body, "size", 1)
+        self._fits(grant, size)
+        if -(-size // PART_SIZE) > MAX_PARTS:
+            raise SignRefused("too_large", f"over {MAX_PARTS} parts of {PART_SIZE} bytes")
+        key = self._new_key(grant, body, size)
         url = self.bucket.presign("POST", key, self.url_expires, query={"uploads": ""})
         return {"method": "POST", "url": url, "key": key}
 
     def part(self, token: str, body: Mapping[str, Any]) -> dict[str, Any]:
-        """Sign one UploadPart; ``body``: ``{key, uploadId, partNumber}``."""
+        """Sign one UploadPart bound to its length; ``body``: ``{key, uploadId, partNumber}``."""
         grant = self.grant(token)
         key = self._key(grant, body)
-        number = _int(body, "partNumber", 1, MAX_PARTS)
-        url = self.bucket.sign_part(key, _str(body, "uploadId"), number, self.url_expires)
+        size = self._declared_size(key)
+        parts = -(-size // PART_SIZE)
+        number = _int(body, "partNumber", 1, parts)
+        length = PART_SIZE if number < parts else size - (parts - 1) * PART_SIZE
+        url = self.bucket.sign_part(
+            key,
+            _str(body, "uploadId"),
+            number,
+            self.url_expires,
+            headers={"content-length": str(length)},
+        )
         return {"method": "PUT", "url": url}
 
     def list(self, token: str, body: Mapping[str, Any]) -> dict[str, Any]:

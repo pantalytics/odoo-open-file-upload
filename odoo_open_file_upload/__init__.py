@@ -10,7 +10,7 @@ from .bucket import Bucket, BucketError, Part
 from .signer import Signer, SignRefused
 from .tokens import Grant, TokenRefused, issue, verify
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "Bucket",
