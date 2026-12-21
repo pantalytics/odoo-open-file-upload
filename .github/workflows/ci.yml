@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install -e ".[dev]"
+      - run: ruff format --check .
+      - run: ruff check .
+      - name: Max 500 lines per Python file
+        run: |
+          long=$(find odoo_open_file_upload tests scripts -name '*.py' -exec awk 'END { if (NR > 500) print FILENAME ": " NR }' {} \;)
+          if [ -n "$long" ]; then echo "$long"; exit 1; fi
+      - run: pytest -q
