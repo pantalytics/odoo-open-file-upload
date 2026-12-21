@@ -1,0 +1,84 @@
+name: Release
+
+# A merge to main that raises `version` in pyproject.toml makes the tag
+# v<version>, a GitHub release, and publishes the same build to PyPI.
+# Nothing happens when the tag already exists, so ordinary merges are free.
+# PyPI publishing uses trusted publishing (no token): on pypi.org the project
+# names this repository, this workflow (release.yml) and environment `pypi`.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      new: ${{ steps.tag.outputs.new }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Is this version released?
+        id: tag
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml | head -1)
+          [ -n "$VERSION" ] || { echo "::error::no version in pyproject.toml"; exit 1; }
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+            echo "new=false" >> "$GITHUB_OUTPUT"; echo "v$VERSION is already released"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-python@v6
+        if: steps.tag.outputs.new == 'true'
+        with:
+          python-version: '3.12'
+
+      - name: Build and check
+        if: steps.tag.outputs.new == 'true'
+        run: |
+          python -m pip install -q build twine
+          python -m build
+          twine check --strict dist/*
+
+      - uses: actions/upload-artifact@v4
+        if: steps.tag.outputs.new == 'true'
+        with:
+          name: dist
+          path: dist/
+
+      - name: Tag and GitHub release
+        if: steps.tag.outputs.new == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          # The commit that last changed pyproject.toml is the release commit.
+          TARGET=$(git log -1 --format=%H -- pyproject.toml)
+          gh release create "$TAG" dist/* --target "$TARGET" --title "$TAG" --generate-notes
+
+  pypi:
+    needs: release
+    if: needs.release.outputs.new == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/odoo-open-file-upload/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          print-hash: true
