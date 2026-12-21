@@ -20,12 +20,15 @@ import hashlib
 import hmac
 import json
 import time
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
 
 __all__ = ["Grant", "TokenRefused", "issue", "verify"]
 
 VERSION = "v1"
 MIN_SECRET_BYTES = 32
+MAX_TOKEN_CHARS = 4096
 
 
 class TokenRefused(Exception):
@@ -44,6 +47,8 @@ class Grant:
     prefix: str
     expires_at: int
     max_total_bytes: int
+    extra: Mapping[str, Any] = field(default_factory=dict, compare=True)
+    """What the product put in the token for itself (``issue(extra=...)``)."""
 
     def owns(self, key: str) -> bool:
         """True if ``key`` lies under this grant's prefix."""
@@ -89,11 +94,17 @@ def issue(
     ttl: int | None = None,
     expires_at: int | None = None,
     now: float | None = None,
+    extra: Mapping[str, Any] | None = None,
 ) -> str:
     """Make a token. Give ``ttl`` (seconds from now) or ``expires_at``.
 
     ``prefix`` must end in ``/`` and hold no empty, ``.`` or ``..`` segment,
     e.g. ``"batches/7f3a/"``. Every key signed for this token starts with it.
+
+    ``extra`` is the product's own, JSON-serialisable and signed with the
+    rest: what kind of token it is, which call it belongs to. It is readable
+    by whoever holds the token (signed, not encrypted), so no secrets in it.
+    The signer ignores it.
     """
     _check_secret(secret)
     if not owner:
@@ -106,16 +117,28 @@ def issue(
         raise ValueError("give ttl or expires_at, not both")
     if expires_at is None:
         expires_at = int(now if now is not None else time.time()) + int(ttl)
-    payload = {"o": owner, "p": prefix, "e": int(expires_at), "m": int(max_total_bytes)}
+    payload: dict[str, Any] = {
+        "o": owner,
+        "p": prefix,
+        "e": int(expires_at),
+        "m": int(max_total_bytes),
+    }
+    if extra:
+        if not isinstance(extra, Mapping):
+            raise ValueError("extra must be a mapping")
+        payload["x"] = dict(extra)
     body = _b64(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
     signed_part = f"{VERSION}.{body}"
-    return f"{signed_part}.{_sign(secret, signed_part)}"
+    token = f"{signed_part}.{_sign(secret, signed_part)}"
+    if len(token) > MAX_TOKEN_CHARS:
+        raise ValueError(f"token over {MAX_TOKEN_CHARS} characters; keep extra small")
+    return token
 
 
 def verify(secret: bytes, token: str, *, now: float | None = None) -> Grant:
     """Check a token and return its ``Grant``, or raise ``TokenRefused``."""
     _check_secret(secret)
-    if not isinstance(token, str) or len(token) > 4096:
+    if not isinstance(token, str) or len(token) > MAX_TOKEN_CHARS:
         raise TokenRefused("malformed")
     pieces = token.split(".")
     if len(pieces) != 3 or pieces[0] != VERSION:
@@ -132,7 +155,10 @@ def verify(secret: bytes, token: str, *, now: float | None = None) -> Grant:
             prefix=str(data["p"]),
             expires_at=int(data["e"]),
             max_total_bytes=int(data["m"]),
+            extra=data.get("x") or {},
         )
+        if not isinstance(grant.extra, dict):
+            raise TypeError("extra")
     except (ValueError, KeyError, TypeError):
         raise TokenRefused("malformed") from None
     if (now if now is not None else time.time()) >= grant.expires_at:
