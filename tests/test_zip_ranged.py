@@ -64,6 +64,14 @@ def test_the_directory_and_noise():
     assert len(everything) == len(photos) + 3
 
 
+def test_the_directory_of_a_small_listing_is_one_request():
+    data = _zip({f"p/{i}.jpg": os.urandom(50_000) for i in range(40)}, zipfile.ZIP_STORED)
+    archive, fetch = _open(data, block=64 * 1024)
+    with archive:
+        assert len(list_members(archive)) == 40
+    assert len(fetch.ranges) == 1 and fetch.ranges[0][1] == len(data) - 1
+
+
 def test_one_small_member_of_a_large_archive_costs_a_few_ranges():
     data = _zip({"big.bin": os.urandom(9 * MiB), "small.txt": b"hello"}, zipfile.ZIP_STORED)
     archive, fetch = _open(data)

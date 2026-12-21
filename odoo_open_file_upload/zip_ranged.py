@@ -77,8 +77,8 @@ class RangedFile(io.RawIOBase):
 
     Reads are served from a buffer of at least ``block`` bytes, so the many
     small reads zipfile makes cost one request, not hundreds. Near the end of
-    the object the whole tail is taken at once: the end record, a zip64
-    locator and usually the directory come back together. ``requests``
+    the object a whole block ending there is taken at once: the end record, a
+    zip64 locator and usually the directory come back together. ``requests``
     counts the fetches made.
     """
 
@@ -154,16 +154,18 @@ class RangedFile(io.RawIOBase):
         at = self._pos - self._buf_start
         if not (at >= 0 and at + size <= len(self._buf)):
             start = self._pos
-            want = max(size, self._block)
-            if self._size - start <= 2 * want:
-                want = self._size - start
-            end = min(self._size, start + want) - 1
-            data = self._fetch(start, end)
+            end = min(self._size, start + max(size, self._block))
+            if end == self._size:
+                # Near the end, take a whole block that ends there: the end
+                # record, a zip64 locator and usually the directory come back
+                # in one request.
+                start = max(0, min(start, self._size - self._block))
+            data = self._fetch(start, end - 1)
             self.requests += 1
-            if len(data) != end - start + 1:
-                raise BucketError("bad_response", f"asked {end - start + 1} bytes, got {len(data)}")
+            if len(data) != end - start:
+                raise BucketError("bad_response", f"asked {end - start} bytes, got {len(data)}")
             self._buf_start, self._buf = start, data
-            at = 0
+            at = self._pos - start
         self._pos += size
         return self._buf[at : at + size]
 
