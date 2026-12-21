@@ -35,11 +35,11 @@ _REPO = Path(__file__).resolve().parents
 if len(_REPO) > 3 and (_REPO[3] / "odoo_open_file_upload").is_dir():
     sys.path.insert(0, str(_REPO[3]))
 
-import boto3
-from botocore.config import Config
+import boto3  # noqa: E402
+from botocore.config import Config  # noqa: E402
 
-from odoo_open_file_upload import Bucket
-from odoo_open_file_upload.zip_ranged import list_members, open_at_url
+from odoo_open_file_upload import Bucket  # noqa: E402
+from odoo_open_file_upload.zip_ranged import list_members, open_at_url  # noqa: E402
 
 PART = 5 * 1024 * 1024  # S3's smallest part, the last excepted
 OPENER = urllib.request.build_opener()
