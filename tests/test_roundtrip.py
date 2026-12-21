@@ -202,3 +202,10 @@ def test_from_env():
         Bucket.from_env("UP", {**env, "UP_PATH_STYLE": "maybe"})
     secret = Bucket.from_env("UP", {**env, "UP_SECRET_KEY": "very-secret-value"})
     assert "very-secret-value" not in repr(secret) + repr(secret._creds)
+
+
+def test_server_side_put_of_a_small_object(bucket):
+    bucket.put("batch/_used/abc", b"")
+    bucket.put("batch/note.txt", b"hello", "text/plain")
+    assert bucket.list_objects("batch/") == [("batch/_used/abc", 0), ("batch/note.txt", 5)]
+    assert bucket.get_range("batch/note.txt", 1, 3) == b"ell"

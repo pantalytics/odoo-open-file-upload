@@ -95,3 +95,20 @@ def test_owns():
     assert not grant.owns("batches/abc/../x.pdf")
     assert not grant.owns("batches/abc//x.pdf")
     assert not grant.owns("other/x.pdf")
+
+
+def test_extra_is_signed_and_returned():
+    token = _token(extra={"k": "b", "f": [["1", 10, ""]]})
+    grant = verify(SECRET, token, now=NOW)
+    assert grant.extra == {"k": "b", "f": [["1", 10, ""]]}
+    assert verify(SECRET, _token(), now=NOW).extra == {}
+    body = token.split(".")[1]
+    forged = token.replace(body, tokens._b64(b'{"e":1900000000,"m":1,"o":"x","p":"y/","x":{}}'))
+    with pytest.raises(TokenRefused) as exc:
+        verify(SECRET, forged, now=NOW)
+    assert exc.value.reason == "bad_signature"
+
+
+def test_extra_must_stay_small():
+    with pytest.raises(ValueError, match="extra"):
+        _token(extra={"big": "x" * 5000})

@@ -378,6 +378,15 @@ class Bucket:
 
         return chunks()
 
+    def put(self, key: str, body: bytes, content_type: str = "application/octet-stream") -> None:
+        """Store a small object the server writes itself (a marker, a note).
+
+        The body is held in memory and hashed into the signature; anything a
+        person uploads goes through a presigned URL instead.
+        """
+        _check_key(key)
+        self._call("PUT", key, headers={"content-type": content_type}, body=body)
+
     def delete(self, key: str) -> None:
         """Delete the object (S3 answers 204 whether or not it existed)."""
         _check_key(key)
