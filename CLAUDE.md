@@ -40,8 +40,10 @@ Licence: MIT. This is a **public** repository.
 | `odoo_open_file_upload/bucket.py` | `Bucket` over urllib, `BucketError`, `from_env`, `ensure_rules` |
 | `odoo_open_file_upload/tokens.py` | `issue`, `verify`, `Grant`, `TokenRefused` |
 | `odoo_open_file_upload/signer.py` | `Signer`: put, create, part, list, complete, abort, check, handle |
+| `odoo_open_file_upload/zip_ranged.py` | `RangedFile`, `open_in_bucket`, `open_at_url`, `list_members`, `read_member`, `stream_member` |
 | `odoo_open_file_upload/starlette.py` | `routes(signer)`, `static()` |
 | `odoo_open_file_upload/web/` | `upload.js`, `upload.css`, vendored Uppy, `VENDOR.md` |
+| `scripts/spikes/object_storage_uploads/` | The real-bucket check (boto3 as reference, spike only) |
 | `tests/` | SigV4 vectors, tokens, signer, routes, `upload.js` (node), round trip against moto |
 
 ## Tests

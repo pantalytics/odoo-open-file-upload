@@ -19,6 +19,7 @@ What is in the box:
 | `bucket` | `Bucket`: presign PUT, GET and parts; create, list, complete and abort multipart uploads; head, ranged GET, streaming GET, delete, list; CORS and lifecycle rules. urllib only |
 | `tokens` | Upload tokens signed with the server's secret: owner, key prefix, expiry, max bytes |
 | `signer` | `Signer`: the six signing operations Uppy's AwsS3 plugin needs, authorised by the token, with size caps |
+| `zip_ranged` | A zip read in place by ranged GETs, through a `Bucket` or a bare presigned GET: its directory, one member, a member streamed |
 | `starlette` | `routes(signer)` and `static()` for Starlette or FastAPI (optional extra) |
 | `web/` | The drop zone: Uppy 6.0.9 vendored (MIT), `upload.js`, `upload.css` |
 
@@ -85,7 +86,7 @@ if bucket is not None:
 ```
 
 Then, per file the AI uses: `signer.check(token, key)`, read it with
-`bucket.open_stream(key)` (or `get_range` for a zip's members), write it to
+`bucket.open_stream(key)` (or `zip_ranged.open_in_bucket` for a zip's members), write it to
 Odoo, `bucket.delete(key)`.
 
 ## Quick start: odoo-open-migrate
@@ -101,7 +102,13 @@ token = issue(
 A 20 GiB file goes multipart (Uppy keeps it under 10,000 parts by itself).
 The worker reads it with `bucket.open_stream(key)`; after a dropped connection
 `open_stream(key, start=offset)` goes on from where it was. A worker that
-must fetch the file itself can be given `bucket.presign_get(key, expires)`.
+must fetch the file itself can be given `bucket.presign_get(key, expires)`,
+and `zip_ranged.open_at_url(url)` opens the backup zip over that link alone,
+reading `dump.sql` without the filestore around it.
+
+Tokens can carry the product's own fields: `issue(..., extra={"kind": "batch"})`
+signs them with the rest and `verify` hands them back as `grant.extra`
+(readable by the holder, so no secrets there).
 
 ## The web snippet
 
@@ -128,7 +135,8 @@ Serve `web/` (the `static()` route does) and put this in the page:
 
 Options: `mode` (`"dashboard"` or `"dragdrop"`), `multipartFrom` (bytes,
 default 100 MB), `maxFileSize`, `maxTotalFileSize`, `maxNumberOfFiles`,
-`allowedFileTypes`, `note`, `height`, `locale`, `uppy` (extra core options).
+`allowedFileTypes`, `note`, `height`, `messages` (`{reason: text}`, what a
+person reads when the signer refuses), `locale`, `uppy` (extra core options).
 Failures emit `file-upload:error` with `{name, reason}`. Nothing is loaded
 from a CDN.
 
@@ -180,11 +188,12 @@ included, so "one hour" cannot be expressed.
   the region is the location (`fsn1`).
 - Both addressing styles exist; the default here is path-style.
 - One bucket per environment, private, CORS for the product's own origin.
-- Not yet measured against a real Hetzner bucket: presigned PUT and parts
-  from a browser, a signed `Content-Length` being enforced, an expired URL
-  being refused, CORS preflight, the lifecycle rule being stored. The tests
-  run against moto, which checks no signatures; the signatures are checked
-  against AWS's published examples.
+- `scripts/spikes/object_storage_uploads/` checks every claim against a real
+  bucket: presigned PUT and parts from a plain client, a signed
+  `Content-Length` enforced, a ranged GET, an expired URL refused, CORS
+  preflight with `ETag` exposed, the lifecycle rule stored. Its README says
+  what was measured where and when. The tests run against moto, which checks
+  no signatures; the signatures are checked against AWS's published examples.
 
 ## Development
 
