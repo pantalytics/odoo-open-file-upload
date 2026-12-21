@@ -38,6 +38,11 @@ Python 3.10 or newer. No runtime dependencies; `pip install
    `{key, name, size}`, and the product's backend reads the file from the
    bucket when it needs it (`get_range`, `open_stream`), then deletes it.
 
+Every object is private: `x-amz-acl: private` is signed into every request
+that makes one (a single PUT, CreateMultipartUpload, and the server's own
+`put` and `create_multipart`), so nobody holding a token can make their
+upload readable to the world.
+
 Caps: the product sets a per-file maximum (`max_file_bytes`), the token
 carries the batch's total. A single PUT has its `Content-Length` signed, so
 the bucket refuses a bigger body. A multipart upload is measured before
@@ -154,14 +159,18 @@ and out:
 | Route | Body | Answer | Uppy 4/5 name |
 |---|---|---|---|
 | `{base}/put` | `{name, type, size}` | `{url, key, headers}` | `getUploadParameters` |
-| `{base}/create` | `{name, type, size}` | `{url, key}` | `createMultipartUpload` |
-| `{base}/part` | `{key, uploadId, partNumber}` | `{url}` | `signPart` |
+| `{base}/create` | `{name, type, size}` | `{url, key, headers, size, sizeSig}` | `createMultipartUpload` |
+| `{base}/part` | `{key, uploadId, partNumber, size, sizeSig}` | `{url}` | `signPart` |
 | `{base}/list` | `{key, uploadId}` | `{url}` | `listParts` |
 | `{base}/complete` | `{key, uploadId}` | `{url}` | `completeMultipartUpload` |
 | `{base}/abort` | `{key, uploadId}` | `{url}` | `abortMultipartUpload` |
 
 Uppy 6 asks one `signRequest` callback for every S3 request; `upload.js` maps
 each to its route, and the browser then sends that request to the bucket.
+`headers` (from `put` and `create`) is `{"x-amz-acl": "private"}`, signed
+into the URL: Uppy sends it with the request, and a client that leaves it
+out or sends another value fails the signature. Parts, list, complete and
+abort take no ACL in S3, so they carry no headers.
 Errors answer `{"error": <reason>}`: `expired`, `bad_signature`, `malformed`
 (401); `bad_request`, `use_multipart` (400); `bad_key` (403); `too_large`,
 `over_budget` (413); `not_found` (404); the bucket's `denied`, `refused`,
@@ -189,9 +198,19 @@ included, so "one hour" cannot be expressed.
   the region is the location (`fsn1`).
 - Both addressing styles exist; the default here is path-style.
 - One bucket per environment, private, CORS for the product's own origin.
+- **Uploaded objects could be made public before 0.1.2.** Measured
+  2026-12-21 on a real bucket in Nuremberg (nbg1): a presigned PUT from
+  `presign_put` (signing only `host` and `content-length`), sent with an
+  extra unsigned header `x-amz-acl: public-read`, answered 200, and an
+  anonymous GET of the object then answered 200. Without the header the
+  anonymous GET answered 403, as did an anonymous LIST of the bucket. The
+  same goes for a multipart upload, whose ACL is set at
+  CreateMultipartUpload. Since 0.1.2 `x-amz-acl: private` is signed into
+  both, so any other value, or none, fails the signature. The spike's
+  claim 7 checks this; it has not yet been run against Hetzner.
 - `scripts/spikes/object_storage_uploads/` checks every claim against a real
   bucket: presigned PUT and parts from a plain client, a signed
-  `Content-Length` enforced, a ranged GET, an expired URL refused, CORS
+  `Content-Length` enforced, a signed private ACL enforced, a ranged GET, an expired URL refused, CORS
   preflight with `ETag` exposed, the lifecycle rule stored. Its README says
   what was measured where and when. The tests run against moto, which checks
   no signatures; the signatures are checked against AWS's published examples.

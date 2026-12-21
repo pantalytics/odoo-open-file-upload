@@ -11,12 +11,14 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 
 import pytest
 
 from odoo_open_file_upload import Bucket, BucketError, Signer, SignRefused, issue
+from odoo_open_file_upload.bucket import PRIVATE
 from odoo_open_file_upload.signer import PART_SIZE
 
 MiB = 1 << 20
@@ -37,7 +39,7 @@ def http(method, url, data=None, headers=None):
 def test_presigned_put_get_range_stream_delete(bucket):
     data = os.urandom(3 * MiB + 17)
     url = bucket.presign_put("a/b c.bin", 600, content_length=len(data))
-    status, _, _ = http("PUT", url, data, {"content-type": "application/octet-stream"})
+    status, _, _ = http("PUT", url, data, {"content-type": "application/octet-stream", **PRIVATE})
     assert status == 200
     assert bucket.head("a/b c.bin") == len(data)
     assert bucket.get_range("a/b c.bin", 10, 19) == data[10:20]
@@ -88,7 +90,8 @@ def test_signer_flow_like_uppy(bucket):
     # single file: put
     small = b"%PDF-1.4 hello"
     out = signer.put(token, {"name": "a.pdf", "type": "application/pdf", "size": len(small)})
-    http("PUT", out["url"], small, {"content-type": "application/pdf"})
+    # The browser sends the signer's headers (x-amz-acl: private), as Uppy does.
+    http("PUT", out["url"], small, {"content-type": "application/pdf", **out["headers"]})
     assert signer.check(token, out["key"]) == len(small)
 
     # multipart: create, parts, list, complete, all through presigned URLs
@@ -98,7 +101,9 @@ def test_signer_flow_like_uppy(bucket):
     )
     key = created["key"]
     sealed = {"size": created["size"], "sizeSig": created["sizeSig"]}
-    _, body, _ = http("POST", created["url"], b"", {"content-type": "application/zip"})
+    _, body, _ = http(
+        "POST", created["url"], b"", {"content-type": "application/zip", **created["headers"]}
+    )
     upload_id = re.search(rb"<UploadId>([^<]+)</UploadId>", body).group(1).decode()
     etags = []
     for n, start in enumerate(range(0, len(data), PART_SIZE), start=1):
@@ -228,3 +233,19 @@ def test_server_side_put_of_a_small_object(bucket):
     bucket.put("batch/note.txt", b"hello", "text/plain")
     assert bucket.list_objects("batch/") == [("batch/_used/abc", 0), ("batch/note.txt", 5)]
     assert bucket.get_range("batch/note.txt", 1, 3) == b"ell"
+
+
+def test_uploads_are_private(bucket):
+    """What the browser sends is stored private: an anonymous GET is refused.
+
+    moto checks no signatures, so this shows the header is well formed and
+    lands as the object's ACL, not that a bad one is refused (test_acl.py).
+    """
+    signer = Signer(bucket, SECRET, max_file_bytes=MiB)
+    token = issue(SECRET, owner="m1", prefix="batches/t3/", max_total_bytes=MiB, ttl=600)
+    out = signer.put(token, {"name": "a.pdf", "size": 3})
+    http("PUT", out["url"], b"abc", {"content-type": "application/pdf", **out["headers"]})
+    req = urllib.request.Request(bucket.url(out["key"]), method="GET")
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        OPENER.open(req, timeout=30)
+    assert exc.value.code == 403

@@ -31,7 +31,10 @@ from urllib.parse import urlsplit
 
 from . import sigv4
 
-__all__ = ["Bucket", "BucketError", "Part"]
+__all__ = ["PRIVATE", "Bucket", "BucketError", "Part"]
+
+PRIVATE = {"x-amz-acl": "private"}
+"""Signed into every request that makes an object; the client sends it as is."""
 
 REASONS = ("not_found", "denied", "refused", "unreachable", "bad_response", "misconfigured")
 _NS = "{http://s3.amazonaws.com/doc/2006-03-01/}"
@@ -200,13 +203,17 @@ class Bucket:
         )
 
     def presign_put(self, key: str, expires: int, content_length: int | None = None, **kw) -> str:
-        """A URL for one PUT of the whole object.
+        """A URL for one PUT of the whole object; the client sends ``PRIVATE``.
 
-        With ``content_length`` the length is signed: the bucket refuses a body
-        of any other size, which is how a per-file cap is enforced.
+        The ACL is signed (any other, or none, fails the signature), and so is
+        ``content_length`` when given: the bucket refuses another body size.
         """
-        headers = {} if content_length is None else {"content-length": str(content_length)}
-        return self.presign("PUT", key, expires, headers=headers, **kw)
+        length = {} if content_length is None else {"content-length": str(content_length)}
+        return self.presign("PUT", key, expires, headers={**PRIVATE, **length}, **kw)
+
+    def presign_create(self, key: str, expires: int, **kw) -> str:
+        """CreateMultipartUpload, ACL signed: parts and complete take none."""
+        return self.presign("POST", key, expires, query={"uploads": ""}, headers=PRIVATE, **kw)
 
     def presign_get(self, key: str, expires: int, **kw) -> str:
         """A URL to read the object; the client may add its own ``Range``."""
@@ -281,7 +288,7 @@ class Bucket:
         """Start a multipart upload; returns its upload id."""
         _check_key(key)
         body, _ = self._call(
-            "POST", key, query={"uploads": ""}, headers={"content-type": content_type}
+            "POST", key, query={"uploads": ""}, headers={"content-type": content_type, **PRIVATE}
         )
         return _text(_xml(body), "UploadId")
 
@@ -385,7 +392,7 @@ class Bucket:
         person uploads goes through a presigned URL instead.
         """
         _check_key(key)
-        self._call("PUT", key, headers={"content-type": content_type}, body=body)
+        self._call("PUT", key, headers={"content-type": content_type, **PRIVATE}, body=body)
 
     def delete(self, key: str) -> None:
         """Delete the object (S3 answers 204 whether or not it existed)."""

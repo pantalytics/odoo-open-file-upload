@@ -39,6 +39,7 @@ import boto3  # noqa: E402
 from botocore.config import Config  # noqa: E402
 
 from odoo_open_file_upload import Bucket  # noqa: E402
+from odoo_open_file_upload.bucket import PRIVATE  # noqa: E402
 from odoo_open_file_upload.zip_ranged import list_members, open_at_url  # noqa: E402
 
 PART = 8 * 1024 * 1024  # the signer's PART_SIZE; S3's smallest is 5 MiB
@@ -99,16 +100,22 @@ def main():
         key = prefix + "one.pdf"
         body = b"%PDF-1.4 " + os.urandom(1024)
         url = bucket.presign_put(key, 3600, content_length=len(body))
-        status, _, _ = http("PUT", url, body + b"x")
+        status, _, _ = http("PUT", url, body + b"x", PRIVATE)
         check(
             "a size-bound PUT is refused at the wrong size",
             status in (400, 403),
             status,
             signature=True,
         )
-        status, _, _ = http("PUT", url, body)
+        # 7. The ACL is signed: public-read, or no header, fails the signature.
+        for acl in ({"x-amz-acl": "public-read"}, {}):
+            status, _, _ = http("PUT", url, body, acl)
+            check(f"a PUT with {acl or 'no ACL header'} is refused", status == 403, status, True)
+        status, _, _ = http("PUT", url, body, PRIVATE)
         written.append(key)
         check("presigned PUT from a plain client", status == 200, status)
+        status, _, _ = http("GET", bucket.url(key))
+        check("the stored object is private (anonymous GET refused)", status == 403, status)
         got = ref.get_object(Bucket=name, Key=key)["Body"].read()
         check("the object holds exactly what was sent (boto3 reads it)", got == body)
         check("our HEAD", bucket.head(key) == len(body))
@@ -121,6 +128,10 @@ def main():
             for i in range(3):
                 z.writestr(f"photo_{i}.jpg", os.urandom(4 * 1024 * 1024))
         blob = buf.getvalue()
+        status, _, _ = http(
+            "POST", bucket.presign_create(key, 3600), b"", {"x-amz-acl": "public-read"}
+        )
+        check("CreateMultipartUpload with public-read is refused", status == 403, status, True)
         upload_id = bucket.create_multipart(key, "application/zip")
         for n, start in enumerate(range(0, len(blob), PART), start=1):
             chunk = blob[start : start + PART]

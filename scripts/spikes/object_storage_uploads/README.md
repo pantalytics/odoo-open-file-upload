@@ -21,6 +21,11 @@ Claims:
    origin, and `ETag` is exposed to it (Uppy reads it per part).
 6. The same call stores the lifecycle rule: expire after a day, abort
    unfinished multipart uploads after a day.
+7. Uploads stay private. `presign_put` and `presign_create` sign
+   `x-amz-acl: private`: the same PUT URL sent with `x-amz-acl: public-read`,
+   or with no ACL header, is refused (403); a CreateMultipartUpload URL sent
+   with `public-read` is refused (403); the stored object answers an
+   anonymous GET with 403.
 
 ```bash
 pip install -e . boto3
@@ -34,13 +39,22 @@ python scripts/spikes/object_storage_uploads/spike.py
 (`https://<bucket>.<host>/`). Use a bucket made for uploads: the script sets
 its CORS and lifecycle rules. It writes only under `spike/<random>/` and
 removes what it wrote. `--moto` reports the two claims that rest on
-signatures (1, wrong size; 4) as SKIP, since moto checks none.
+signatures (1, wrong size; 4; 7, the refused ACLs) as SKIP, since moto
+checks none.
 
 Measured:
 
-- 2026-12-21, moto 5 (local, `--moto`): every claim passes, the two
-  signature claims skipped. Proves the script, not a provider.
+- 2026-12-21, moto 5 (local, `--moto`): every claim passes, the
+  signature claims skipped (claim 7 included: the private object's
+  anonymous GET is refused, the refused ACLs are skipped). Proves the script, not a provider.
 - 2026-12-21, Hetzner Object Storage, Falkenstein (fsn1), with the earlier
   version of this spike (its own client instead of `Bucket`, boto3 setting
   the rules): every claim passed, from a CI runner. This version, with
   `Bucket` and `ensure_rules`, has not yet been run against Hetzner.
+- 2026-12-21, Hetzner Object Storage, Nuremberg (nbg1), by hand, before
+  claim 7 existed: a `presign_put` URL that signed only `host` and
+  `content-length`, sent with an extra unsigned `x-amz-acl: public-read`,
+  answered 200, and an anonymous GET of the object then answered 200.
+  Without that header the anonymous GET answered 403, and an anonymous LIST
+  of the bucket 403. Version 0.1.2 signs `x-amz-acl: private`; claim 7 has
+  not yet been run against Hetzner.
