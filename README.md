@@ -205,3 +205,9 @@ python -m venv .venv && .venv/bin/pip install -e ".[dev]"
 
 The round-trip tests start `moto_server` on a free local port. The `upload.js`
 test needs `node`. No test reaches beyond localhost.
+
+## Releasing
+
+Raise `version` in `pyproject.toml` and merge to main. `release.yml` then tags
+`v<version>`, makes the GitHub release with the built files, and publishes
+the same build to PyPI through trusted publishing (no token in the repo).
