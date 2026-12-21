@@ -1,0 +1,32 @@
+/*
+ * odoo-open-file-upload: theme hooks for the drop zone. MIT licence.
+ * Set these on any ancestor (or :root) to restyle; Uppy's own CSS does the rest.
+ */
+:root {
+  --file-upload-accent: #2563eb;
+  --file-upload-accent-hover: #1d4ed8;
+  --file-upload-danger: #dc2626;
+  --file-upload-font: inherit;
+  --file-upload-bg: #ffffff;
+  --file-upload-border: #d4d4d8;
+  --file-upload-radius: 12px;
+}
+
+.uppy-Root {
+  --uppy-color-primary: var(--file-upload-accent);
+  --uppy-color-primary-hover: var(--file-upload-accent-hover);
+  --uppy-color-danger: var(--file-upload-danger);
+  --uppy-font-family: var(--file-upload-font);
+  font-family: var(--file-upload-font);
+}
+
+.uppy-Dashboard-inner,
+.uppy-DragDrop-container {
+  background: var(--file-upload-bg);
+  border-color: var(--file-upload-border);
+  border-radius: var(--file-upload-radius);
+}
+
+.file-upload-status:empty {
+  display: none;
+}

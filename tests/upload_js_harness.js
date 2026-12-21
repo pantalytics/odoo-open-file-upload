@@ -1,0 +1,42 @@
+// Runs web/upload.js in node with a stand-in for Uppy, the DOM and fetch,
+// and prints which signer operation each Uppy request is sent to.
+"use strict";
+const fs = require("fs");
+const path = process.argv[2];
+const calls = [];
+const events = [];
+let s3opts = null;
+const handlers = {};
+class FakeUppy {
+  constructor(opts) { this.opts = opts; }
+  use(plugin, opts) { if (plugin === "AwsS3") s3opts = opts; return this; }
+  on(name, fn) { handlers[name] = fn; }
+}
+const el = { appendChild() {}, dispatchEvent(e) { events.push(e); } };
+global.window = { Uppy: { Uppy: FakeUppy, AwsS3: "AwsS3", Dashboard: "Dashboard", DragDrop: "DragDrop", StatusBar: "StatusBar" } };
+global.document = { querySelector: () => el, createElement: () => ({}) };
+global.CustomEvent = class { constructor(type, init) { this.type = type; this.detail = init.detail; } };
+global.fetch = (url, init) => {
+  calls.push({ url, body: JSON.parse(init.body) });
+  return Promise.resolve({ ok: true, json: () => Promise.resolve({ url: "signed", key: "p/k" }) });
+};
+eval(fs.readFileSync(path, "utf8"));
+window.FileUpload.mount("#drop", { endpoint: "/uploads/T/s3/" });
+const file = { id: "uppy-a/pdf-1", name: "a.pdf", type: "application/pdf", size: 5 };
+const key = s3opts.generateObjectKey(file);
+(async () => {
+  await s3opts.signRequest({ method: "PUT", key });
+  await s3opts.signRequest({ method: "POST", key });
+  await s3opts.signRequest({ method: "PUT", key: "p/k", uploadId: "U", partNumber: 2 });
+  await s3opts.signRequest({ method: "GET", key: "p/k", uploadId: "U" });
+  await s3opts.signRequest({ method: "POST", key: "p/k", uploadId: "U" });
+  await s3opts.signRequest({ method: "DELETE", key: "p/k", uploadId: "U" });
+  let refused = false;
+  try { await s3opts.signRequest({ method: "DELETE", key }); } catch (e) { refused = true; }
+  handlers["upload-success"](file, { body: { key: "p/k" } });
+  console.log(JSON.stringify({
+    calls, refused, events,
+    multipartSmall: s3opts.shouldUseMultipart({ size: 100 * 1024 * 1024 }),
+    multipartBig: s3opts.shouldUseMultipart({ size: 100 * 1024 * 1024 + 1 }),
+  }));
+})();

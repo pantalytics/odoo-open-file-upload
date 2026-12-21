@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Upload</title>
+  <link rel="stylesheet" href="vendor/uppy/uppy.min.css">
+  <link rel="stylesheet" href="upload.css">
+</head>
+<body>
+  <div id="drop"></div>
+  <script src="vendor/uppy/uppy.min.js"></script>
+  <script src="upload.js"></script>
+  <script>
+    // The product renders the token into the page; this example reads it from the URL hash.
+    var token = location.hash.slice(1);
+    FileUpload.mount("#drop", { endpoint: "/uploads/" + token + "/s3" });
+    document.addEventListener("file-upload:done", function (e) {
+      console.log("uploaded", e.detail.key, e.detail.name, e.detail.size);
+    });
+  </script>
+</body>
+</html>
