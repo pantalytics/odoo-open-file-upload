@@ -64,6 +64,8 @@
    *                       without one Uppy shows the reason word (optional)
    *   locale              an Uppy locale object (optional)
    *   uppy                extra options for the Uppy core (optional)
+   *   dashboard           extra options for Uppy's Dashboard, e.g.
+   *                       {theme: "auto"} (optional)
    *
    * Returns the Uppy instance. Emits on `target`, bubbling:
    *   file-upload:done   detail {key, name, size}
@@ -104,14 +106,20 @@
       el.appendChild(bar);
       uppy.use(U.StatusBar, { target: bar, hideAfterFinish: false });
     } else {
-      uppy.use(U.Dashboard, {
-        target: el,
-        inline: true,
-        width: "100%",
-        height: opts.height || 420,
-        note: opts.note || null,
-        proudlyDisplayPoweredByUppy: false,
-      });
+      uppy.use(
+        U.Dashboard,
+        Object.assign(
+          {
+            target: el,
+            inline: true,
+            width: "100%",
+            height: opts.height || 420,
+            note: opts.note || null,
+            proudlyDisplayPoweredByUppy: false,
+          },
+          opts.dashboard || {}
+        )
+      );
     }
 
     uppy.use(U.AwsS3, {

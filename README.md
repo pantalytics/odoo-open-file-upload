@@ -136,7 +136,8 @@ Serve `web/` (the `static()` route does) and put this in the page:
 Options: `mode` (`"dashboard"` or `"dragdrop"`), `multipartFrom` (bytes,
 default 100 MB), `maxFileSize`, `maxTotalFileSize`, `maxNumberOfFiles`,
 `allowedFileTypes`, `note`, `height`, `messages` (`{reason: text}`, what a
-person reads when the signer refuses), `locale`, `uppy` (extra core options).
+person reads when the signer refuses), `locale`, `uppy` (extra core options),
+`dashboard` (extra Dashboard options, e.g. `{theme: "auto"}`).
 Failures emit `file-upload:error` with `{name, reason}`. Nothing is loaded
 from a CDN.
 
