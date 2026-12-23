@@ -55,12 +55,17 @@ side are each checked against what is already stored, so call
 - **Connection lost, bucket or server busy**: the upload goes on by itself, for
   about four minutes without a single part arriving (`retryDelays`), at once when
   the browser is back online. URLs that ran out during a laptop's sleep are signed
-  again. After that Uppy's Retry goes on with the parts that are there.
+  again. After that Uppy's Retry goes on with the parts that are there. A page that
+  does not show the drop zone meanwhile listens to `file-upload:waiting`.
 - **Page reloaded, or the token ran out**: the person chooses the same file again
   and a multipart upload goes on where it was, provided the new token has the same
-  key prefix and the server the same secret. The browser remembers the upload in
-  localStorage (key, upload id, size; no token) for a week at most; `resume: false`
-  switches it off. Two tabs never go on with the same upload.
+  key prefix and the server the same secret. "The same" is name, size, date and a
+  SHA-256 of the first, middle and last MB; a copy that differs only elsewhere is
+  taken for the same file. localStorage holds that, the key and the upload id, for a
+  week at most, readable by whoever uses that browser; never the token.
+  `resume: false` switches it off. Two tabs never go on with the same upload.
+  It needs `navigator.locks` and `crypto.subtle`, so https (or localhost): on plain
+  http nothing is remembered and a reload starts over.
 - **File changed or deleted during the upload**: it stops with `file_changed`.
 - **A part missing at the end**: `complete` refuses with `incomplete`.
 - **Leaving the page** while uploading: the browser asks first.
@@ -132,7 +137,10 @@ looks like the end of the file.
 ### A zip from a stranger
 
 `zip_ranged` refuses with `ZipReadError`: damaged data is `unreadable`, a member
-over `max_bytes` and a directory over `max_directory` (128 MiB) are `too_large`.
+over `max_bytes` is `too_large`, and so is a directory over `max_directory` (64 MiB) or
+of more than `max_members` entries (500,000). Opening one at that limit took 325 MB of
+memory, an Odoo backup with 300,000 files in its filestore 180 MB (measured 2026-12-23,
+Python 3.12). For a bigger one raise both.
 Two things stay with the caller:
 
 - `ZipMember.size` is the zip's own claim. Count the bytes while streaming.
@@ -176,10 +184,17 @@ person reads instead of the built-in English; `retrying` while it tries again),
 `locale`, `uppy` (extra core options), `dashboard` (extra Dashboard options, e.g.
 `{theme: "auto"}`). Nothing is loaded from a CDN.
 
-`file-upload:error` comes once per file, after the last try, with `{name, reason}`.
+`file-upload:waiting` comes with `{name, waiting, message}`: `true` when a file starts
+to wait for the connection or a busy server, `false` when it goes on, stops or is
+removed. `file-upload:error` comes once per file, after the last try, with
+`{name, reason, message}`. `message` is the sentence for people (`null` when the
+waiting ends). Both are sent on the element given to `mount`, on the page or not; once
+it is off the page they no longer bubble to `document`.
 `reason` is a word of the signer (below) or `unreachable`, `denied`, `refused`,
 `bad_response`, `not_found`, `file_changed`, `failed`. What went wrong also stands
-in a line under the drop zone, class `file-upload-message`.
+in a line under the drop zone, class `file-upload-message`. Use these events, not
+Uppy's `complete`: that one also comes, with the file under `failed`, each time an
+upload stops and is then tried again by itself.
 
 To restyle, set the CSS variables from `upload.css` on any ancestor:
 `--file-upload-accent`, `--file-upload-accent-hover`, `--file-upload-danger`,

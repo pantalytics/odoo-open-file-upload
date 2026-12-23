@@ -85,9 +85,8 @@
       return failure(status < 500 && status !== 429 ? "refused" : "bad_response", messages, status >= 500 || status === 429);
     }
     if (error && /^\[s3mini\]/.test(error.message)) return failure("bad_response", messages, true);
-    var err = failure("failed", messages, false);
-    err.message = (error && error.message) || err.message;
-    return err;
+    console.error("FileUpload:", error);
+    return failure("failed", messages, false);
   }
 
   // The part size for a file: 8 MB, or whole MBs that keep it within one ListParts.
@@ -109,6 +108,43 @@
           return false;
         }
       );
+  }
+
+  // What is in a file, by a sample: SHA-256 of its first, middle and last MB. Size
+  // and date alone are the same for two copies made by a script. Null when it cannot
+  // be told (no crypto.subtle on plain http): then an upload is not remembered.
+  function sample(data) {
+    if (!data || !data.slice || !window.crypto || !window.crypto.subtle) return Promise.resolve(null);
+    var middle = Math.floor(data.size / 2);
+    var pieces = [data.slice(0, MB), data.slice(middle, middle + MB), data.slice(Math.max(0, data.size - MB))];
+    return new Blob(pieces)
+      .arrayBuffer()
+      .then(function (bytes) {
+        return window.crypto.subtle.digest("SHA-256", bytes);
+      })
+      .then(
+        function (hash) {
+          return Array.from(new Uint8Array(hash), function (b) {
+            return b.toString(16).padStart(2, "0");
+          }).join("");
+        },
+        function () {
+          return null;
+        }
+      );
+  }
+
+  // Is a remembered upload whole, and of this very file?
+  function matches(was, file, mark) {
+    return (
+      !!was &&
+      typeof was.key === "string" &&
+      typeof was.uploadId === "string" &&
+      typeof was.sizeSig === "string" &&
+      was.size === file.size &&
+      (was.partSize === undefined ? PART_SIZE : was.partSize) === partSize(file.size) &&
+      was.mark === mark
+    );
   }
 
   // Where an unfinished multipart upload is, so the same file chosen after a
@@ -201,7 +237,11 @@
    * Returns the Uppy instance. Emits on `target`, bubbling:
    *   file-upload:done   detail {key, name, size, relativePath}; relativePath is
    *                      the path in a dropped folder, or null
-   *   file-upload:error  detail {name, reason}, once it has given up on a file
+   *   file-upload:waiting  detail {name, waiting, message}: true when a file waits
+   *                      for the connection or a busy server, false when it goes
+   *                      on, stops or is removed (message is then null)
+   *   file-upload:error  detail {name, reason, message}, once it has given up on
+   *                      a file; message is the sentence for people
    */
   function mount(target, options) {
     var U = window.Uppy;
@@ -263,21 +303,50 @@
     line.className = "file-upload-message";
     line.setAttribute("role", "status");
     el.appendChild(line);
-    function say(text) {
-      line.textContent = text || "";
-    }
     var waiting = (said && said.retrying) || MESSAGES.retrying;
-    function calm() {
-      if (line.textContent === waiting && navigator.onLine !== false) say("");
+    var told = null; // {id, text}: what went wrong, and with which file
+    function show() {
+      var some = Array.from(jobs.values()).some(function (mine) {
+        return mine.waiting;
+      });
+      line.textContent = told ? told.text : some ? waiting : "";
+    }
+    function say(text, id) {
+      told = text ? { id: id, text: text } : null;
+      show();
+    }
+    function emit(name, detail) {
+      el.dispatchEvent(new CustomEvent("file-upload:" + name, { bubbles: true, detail: detail }));
+    }
+    // A file waits for the line or a busy server, or no longer does.
+    function hold(id, on) {
+      var mine = jobs.get(id);
+      if (!mine || !!mine.waiting === on) return;
+      mine.waiting = on;
+      show();
+      emit("waiting", { name: mine.name, waiting: on, message: on ? waiting : null });
     }
     function busy() {
       return Object.keys(uppy.getState().currentUploads || {}).length > 0;
     }
     function dropped() {
-      if (busy()) say(waiting);
+      var uploads = uppy.getState().currentUploads || {};
+      Object.keys(uploads).forEach(function (upload) {
+        uploads[upload].fileIDs.forEach(function (id) {
+          var file = uppy.getFile(id);
+          if (!file || file.error || (file.progress && file.progress.uploadComplete)) return;
+          job(id).name = file.name;
+          hold(id, true);
+        });
+      });
+    }
+    function back() {
+      Array.from(jobs.keys()).forEach(function (id) {
+        hold(id, false);
+      });
     }
     window.addEventListener("offline", dropped);
-    window.addEventListener("online", calm);
+    window.addEventListener("online", back);
     function clearInfo() {
       uppy.setState({ info: [] });
     }
@@ -292,6 +361,7 @@
     function forget(id, dropRecord) {
       var mine = jobs.get(id);
       if (!mine) return;
+      hold(id, false);
       jobs.delete(id);
       if (mine.key) sealed.delete(mine.key);
       if (mine.record && dropRecord) records.drop(mine.record);
@@ -308,16 +378,24 @@
       if (!name) return null;
       return claim(name).then(function (release) {
         if (!release) return;
-        if (jobs.get(id) !== mine) return release(); // removed in the meantime
-        mine.record = name;
-        mine.release = release;
-        var was = records.get(name);
-        if (!was || !was.key || !was.uploadId || was.size !== file.size) return;
-        if ((was.partSize || PART_SIZE) !== partSize(file.size)) return;
-        mine.key = was.key;
-        mine.resumed = true;
-        sealed.set(was.key, Object.assign({ id: id }, was));
-        uppy.setFileState(id, { s3Multipart: { key: was.key, uploadId: was.uploadId } });
+        return sample(file.data).then(function (mark) {
+          // Removed in the meantime, or nothing to know the file by next time.
+          if (jobs.get(id) !== mine || !mark) return release();
+          mine.record = name;
+          mine.release = release;
+          mine.mark = mark;
+          var was = records.get(name);
+          if (!matches(was, file, mark)) return records.drop(name);
+          mine.key = was.key;
+          mine.resumed = true;
+          sealed.set(was.key, {
+            id: id,
+            size: was.size,
+            sizeSig: was.sizeSig,
+            partSize: was.partSize,
+          });
+          uppy.setFileState(id, { s3Multipart: { key: was.key, uploadId: was.uploadId } });
+        });
       });
     }
     uppy.addPreProcessor(function (ids) {
@@ -427,7 +505,7 @@
     uppy.on("s3-multipart:part-uploaded", function (file) {
       var mine = jobs.get(file.id);
       if (!mine) return;
-      calm();
+      if (navigator.onLine !== false) hold(file.id, false);
       mine.tries = 0;
       mine.wait = null;
       var state = (uppy.getFile(file.id) || {}).s3Multipart;
@@ -440,6 +518,7 @@
         size: seal.size,
         sizeSig: seal.sizeSig,
         partSize: seal.partSize,
+        mark: mine.mark,
         at: Date.now(),
       });
     });
@@ -447,6 +526,7 @@
     function again(id, seconds) {
       var mine = job(id);
       mine.wait = pause(seconds);
+      mine.auto = true;
       clearInfo();
       uppy.retryUpload(id).catch(function () {});
     }
@@ -462,20 +542,14 @@
     uppy.on("upload-success", function (file, response) {
       var mine = jobs.get(file.id);
       // The key the signer gave; the one in S3's answer has been through XML.
-      calm();
       var key = (mine && mine.key) || (response && response.body && response.body.key);
       forget(file.id, true);
-      el.dispatchEvent(
-        new CustomEvent("file-upload:done", {
-          bubbles: true,
-          detail: {
-            key: key,
-            name: file.name,
-            size: file.size,
-            relativePath: (file.meta && file.meta.relativePath) || null,
-          },
-        })
-      );
+      emit("done", {
+        key: key,
+        name: file.name,
+        size: file.size,
+        relativePath: (file.meta && file.meta.relativePath) || null,
+      });
     });
 
     uppy.on("upload-error", function (file, error) {
@@ -512,24 +586,38 @@
       if (mine.tries < most) {
         again(id, delays[mine.tries]);
         mine.tries += 1;
-        say(waiting);
+        mine.name = file.name;
+        hold(id, true);
         return;
       }
       // Given up. Uppy's own Retry button, or the same file later, starts a new count.
       mine.tries = 0;
       mine.wait = null;
       mine.stopped = true;
+      hold(id, false);
       uppy.setFileState(id, { error: why.message });
       uppy.setState({ error: why.message });
       clearInfo();
-      say(file.name + ": " + why.message);
+      say(file.name + ": " + why.message, id);
       tell(file, why);
     });
 
     uppy.on("upload-retry", function (file) {
       if (file) job(file.id).stopped = false;
     });
-    ["upload", "retry-all", "cancel-all", "file-added"].forEach(function (name) {
+    uppy.on("upload", function (upload, files) {
+      var mine = (files || []).map(function (file) {
+        return job(file.id);
+      });
+      var auto = mine.length > 0 && mine.every(function (one) {
+        return one.auto;
+      });
+      mine.forEach(function (one) {
+        one.auto = false;
+      });
+      if (!auto) say(""); // a person started it, so what was said is old
+    });
+    ["retry-all", "cancel-all", "file-added"].forEach(function (name) {
       uppy.on(name, function () {
         say("");
       });
@@ -540,15 +628,11 @@
       // Cancelled on the way: Uppy aborts it in the bucket. One that stopped by
       // itself stays there, for the same file chosen again.
       forget(file.id, !(mine && mine.stopped));
+      if (told && told.id === file.id) say("");
     });
 
     function tell(file, why) {
-      el.dispatchEvent(
-        new CustomEvent("file-upload:error", {
-          bubbles: true,
-          detail: { name: file && file.name, reason: why.reason },
-        })
-      );
+      emit("error", { name: file && file.name, reason: why.reason, message: why.message });
     }
 
     // Dashboard says itself why a file is refused; the one-step mode does not.
@@ -576,7 +660,7 @@
     uppy.destroy = function () {
       window.removeEventListener("beforeunload", leaving);
       window.removeEventListener("offline", dropped);
-      window.removeEventListener("online", calm);
+      window.removeEventListener("online", back);
       line.remove();
       return destroy.apply(uppy, arguments);
     };

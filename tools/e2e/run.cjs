@@ -253,7 +253,14 @@ T["B56 the file changes during the upload: stops, says so"] = async (t) => {
   eq((await t.failed()).reason, "file_changed", "reason"); ok(/changed or moved/.test(await t.text()), "says so"); eq(S.objects.size, 0, "no half file");
 };
 T["B57 the file is deleted during the upload"] = async (t) => { await t.open(small({ options: FAST })); const f = sparse("deleted.zip", 200 * MB); S.delay = 300; await t.send(f); await t.until(() => S.count("part") >= 2, "parts"); fs.unlinkSync(f); eq((await t.failed()).reason, "file_changed", "reason"); };
-T["B58 a file changed between two visits starts over"] = async (t) => { await t.open(small()); const f = sparse("edited.zip", 60 * MB); S.delay = 300; await t.send(f); await t.until(() => S.count("part") >= 7, "parts"); await t.page.reload(); await sleep(400); const fd = fs.openSync(f, "r+"); fs.writeSync(fd, "EDITED", 0); fs.closeSync(fd); S.delay = 0; S.log = []; await t.send(f); await t.done(); whole(f); eq(S.count("create"), 1, "creates"); };
+T["B58 another file of the same name, size and date starts over"] = async (t) => {
+  for (const at of [0, 30 * MB + 100, 60 * MB - 10]) { // first, middle and last MB
+    S.reset(); await t.open(small()); const f = sparse("edited.zip", 60 * MB); fs.utimesSync(f, 1.7e9, 1.7e9); S.delay = 300; await t.send(f); await t.until(() => S.count("part") >= 7, "parts"); await t.page.reload(); await sleep(400);
+    eq(await t.page.evaluate(() => Object.keys(localStorage)[0].split("|")[1]), "1700000000000", "the date it is remembered by");
+    const fd = fs.openSync(f, "r+"); fs.writeSync(fd, "EDITED", at); fs.closeSync(fd); fs.utimesSync(f, 1.7e9, 1.7e9);
+    S.delay = 0; S.log = []; await t.send(f); await t.done(); whole(f); eq(S.count("create"), 1, "creates");
+  }
+};
 T["B59 the next person on this computer does not get my upload"] = async (t) => { await t.open(small()); const f = sparse("shared.zip", 60 * MB); S.delay = 300; await t.send(f); await t.until(() => S.count("part") >= 7, "parts"); S.delay = 0; await t.open(small({ prefix: "jobs/other/" })); await t.send(f); const [d] = await t.done(); ok(d.key.startsWith("jobs/other/"), "own prefix"); whole(f); };
 T["B60 resume switched off"] = async (t) => { await t.open(small({ options: { resume: false } })); const f = sparse("noresume.zip", 60 * MB); S.delay = 300; await t.send(f); await t.until(() => S.count("part") >= 7, "parts"); eq(await t.page.evaluate(() => localStorage.length), 0, "storage"); };
 T["B61 storage and locks switched off (private mode): uploads all the same"] = async (t) => { await t.page.addInitScript(() => { Object.defineProperty(window, "localStorage", { get() { throw new Error("off"); } }); Object.defineProperty(navigator, "locks", { value: undefined }); }); await t.open(small()); const f = sparse("private.zip", 30 * MB); await t.send(f); await t.done(); whole(f); };
@@ -277,6 +284,18 @@ T["B70 on a phone, a failure of a file with a very long name stays on screen"] =
   if (process.env.SHOTS) await t.page.screenshot({ path: path.join(process.env.SHOTS, "phone.png") });
 };
 T["B70 on a phone, a failure of a file with a very long name stays on screen"].size = PHONE;
+T["B71 the drop zone is off the page: the product hears the waiting within seconds"] = async (t) => {
+  await t.open(small()); await t.page.evaluate(() => { const el = document.getElementById("drop"); window.waits = []; for (const n of ["waiting", "error", "done"]) el.addEventListener("file-upload:" + n, (e) => waits.push([n, e.detail.name, e.detail.waiting, e.detail.message])); });
+  const f = sparse("aside.zip", 60 * MB); S.delay = 100; await t.send(f); await t.until(() => S.count("part") >= 2, "parts"); await t.page.evaluate(() => document.getElementById("drop").remove());
+  S.faults = [{ op: "part", drop: "before" }]; await t.until(() => t.page.evaluate(() => waits.length > 0), "a waiting event", 5000); S.faults = [];
+  await t.until(() => t.page.evaluate(() => waits.some((w) => w[0] === "done")), "done"); whole(f);
+  const w = await t.page.evaluate(() => waits); eq(w[0], ["waiting", "aside.zip", true, "Connection lost. The upload continues by itself."], "starts"); eq(w.filter((x) => x[0] === "waiting").at(-1).slice(2), [false, null], "ends");
+};
+T["B72 the X on a failed or waiting file takes its line away too"] = async (t) => {
+  const line = () => t.page.innerText(".file-upload-message"), x = ".uppy-Dashboard-Item-action--remove";
+  await t.open(small({ options: { retryDelays: [] } })); S.faults = [{ op: "part", drop: "before" }]; await t.send(sparse("gone1.zip", 12 * MB)); await t.failed(); ok(/no connection/i.test(await line()), "says why"); await t.page.click(x); eq(await line(), "", "after a failure");
+  await t.open(small()); await t.send(sparse("gone2.zip", 12 * MB)); await t.until(async () => /continues by itself/.test(await line()), "waits"); await t.page.click(x); eq(await line(), "", "while waiting");
+};
 T["B65 one file fails for good, the others arrive"] = async (t) => { await t.open(small({ maxFile: 10 * MB })); await t.send([sparse("ok1.pdf", MB), sparse("toobig.pdf", 12 * MB), sparse("ok2.pdf", 2 * MB)]); await t.failed(); await t.done(2); eq((await t.events()).length, 3, "events"); eq(S.objects.size, 2, "objects"); };
 T["B66 the page takes the drop zone away half way (destroy)"] = async (t) => { await t.open(small()); S.delay = 300; await t.send(sparse("destroy.zip", 60 * MB)); await t.until(() => S.count("part") >= 2, "parts"); await t.page.evaluate(() => up.destroy()); await t.until(() => S.uploads.size === 0, "aborted in the bucket"); const n = S.count("part"); await sleep(600); eq(S.count("part"), n, "no more parts"); };
 T["B67 giving up, then the page's own new drop zone with the same file goes on"] = async (t) => { await t.open(small({ options: FAST })); const f = sparse("again.zip", 60 * MB); S.faults = [{ op: "part", drop: "before", skip: 4 }]; await t.send(f); await t.failed(); await t.page.evaluate(() => up.destroy()); const there = [...S.uploads.values()][0].parts.size; ok(there >= 2, "parts there"); S.faults = []; S.log = []; await t.open(small()); await t.send(f); await t.done(); whole(f); eq([S.count("create"), S.count("part")], [0, 8 - there], "only what was missing"); };

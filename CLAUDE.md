@@ -47,7 +47,7 @@ Licence: MIT. This is a **public** repository.
 | `scripts/spikes/object_storage_uploads/` | The real-bucket check (boto3 as reference, spike only) |
 | `tools/e2e/` | The drop zone in a real browser: `run.cjs` (scenarios), `bucket.cjs` (a strict S3 stand-in), `page.py` |
 | `docs/SCENARIOS.md` | Every scenario and what covers it; one nobody ran is `✗` |
-| `tests/` | SigV4 vectors, tokens, signer, routes, `upload.js` (node), round trip against moto |
+| `tests/` | SigV4 vectors, tokens, signer, routes, `upload.js` (node, two harnesses), round trip against moto |
 
 ## Tests
 

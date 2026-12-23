@@ -79,7 +79,7 @@ signatures, clocks, lengths and parts), `http` a test against a real local serve
 | B55 | person | double click on Upload is one upload | one object | browser |
 | B56 | person | the file changes during the upload: stops, says so | `file_changed` | browser |
 | B57 | person | the file is deleted during the upload | `file_changed` | browser |
-| B58 | person | a file changed between two visits starts over | new upload, whole | browser |
+| B58 | person | another file of the same name, size and date starts over | new upload, whole; changed in the first, middle or last MB | browser |
 | B59 | shared computer | the next person on this computer does not get my upload | new upload under their own prefix | browser |
 
 ## Around the drop zone
@@ -97,6 +97,11 @@ signatures, clocks, lengths and parts), `http` a test against a real local serve
 | B68 | person | a refused file says why in the one-step mode too | the reason under the drop zone, gone at the next file | browser |
 | B69 | product | a product with its own words for a refused file is not doubled | only the product's text | browser |
 | B70 | phone | on a phone, a failure of a file with a very long name stays on screen | sentence wraps, page stays 390 wide | browser |
+| B71 | product | the drop zone is off the page: the product hears the waiting within seconds | `file-upload:waiting` true, then false, on the element | browser |
+| B72 | person | the X on a failed or waiting file takes its line away too | nothing left under the drop zone | browser |
+| B73 | person | another file's retry comes after one failed for good | the failure stays readable | unit `test_another_files_retry_does_not_wipe_a_failure` |
+| B74 | person | opens the page on plain http | nothing remembered, nothing resumed | unit `test_without_crypto_nothing_is_resumed_or_remembered` |
+| B75 | attacker | changes what localStorage remembers | dropped, starts over | unit `test_a_tampered_record_is_dropped` |
 
 ## Tokens and seals
 
@@ -151,6 +156,10 @@ signatures, clocks, lengths and parts), `http` a test against a real local serve
 | S46 | person | a zip cut off at any byte | `unreadable` or `not_a_zip` | unit `test_every_truncation_has_a_reason` |
 | S47 | person | any one byte damaged | the data or a reason, no other exception | unit `test_every_damaged_byte_gives_the_data_or_a_reason` |
 | S48 | attacker | a directory of many GB | `too_large` before it is fetched | unit `test_a_directory_over_the_cap_is_refused_before_it_is_fetched` |
+| S54 | attacker | a directory of a million tiny entries | `too_large` before they are unpacked | unit `test_a_directory_of_too_many_entries_is_refused_before_it_is_unpacked` |
+| S55 | person | a backup with 300,000 files in its filestore | opens | unit `test_a_big_filestore_fits` (sizes; opened once by hand, 180 MB) |
+| S56 | attacker | an lzma member that claims a dictionary of 1 GB | only what the member can use | unit `test_an_lzma_dictionary_is_no_larger_than_the_member` |
+| S57 | worker | reads a damaged member line by line | `unreadable` | unit `test_a_damaged_member_read_by_line_is_unreadable` |
 | S49 | person | an encrypted member | `encrypted` | unit `test_an_encrypted_member_is_refused` |
 
 ## Links (`open_at_url`)
@@ -173,3 +182,4 @@ signatures, clocks, lengths and parts), `http` a test against a real local serve
 | X05 | phone | the picker and background tabs of iOS and Android | done | ✗ needs a phone; 390 px and a frozen page only |
 | X06 | person | 20 GB over a real line | done | ✗ too long; 3 GB is sent, 12 GB is started |
 | X07 | worker | Python 3.10 | the same | ✗ only 3.12 on this machine; CI runs both |
+| X08 | person | a copy that differs only outside the three MB looked at | taken for the same file | ✗ by design (README) |
