@@ -38,9 +38,16 @@ def test_dispatch():
     }
     assert result["refused"] is True
     assert result["events"] == [
-        {"type": "file-upload:done", "detail": {"key": "p/k", "name": "a.pdf", "size": 5}}
+        {
+            "type": "file-upload:done",
+            "detail": {"key": "p/k", "name": "a.pdf", "size": 5, "relativePath": None},
+        }
     ]
-    assert result["said"] == [["too_large", "too_large"], ["too_large", "That file is too big."]]
+    # The reason stays the fixed word; what a person reads is a sentence, the product's if given.
+    assert result["said"] == [
+        ["too_large", "The file is too large."],
+        ["too_large", "That file is too big."],
+    ]
     assert (result["multipartSmall"], result["multipartBig"]) == (False, True)
     # The signer's headers come back to Uppy untouched, for put and create.
     assert result["headers"] == {"put": PRIVATE, "create": PRIVATE, "part": {}}

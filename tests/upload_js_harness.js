@@ -11,10 +11,12 @@ class FakeUppy {
   constructor(opts) { this.opts = opts; }
   use(plugin, opts) { if (plugin === "AwsS3") s3opts = opts; return this; }
   on(name, fn) { handlers[name] = fn; }
+  addPreProcessor() {}
+  getFile() { return null; }
 }
 const el = { appendChild() {}, dispatchEvent(e) { events.push(e); } };
-global.window = { Uppy: { Uppy: FakeUppy, AwsS3: "AwsS3", Dashboard: "Dashboard", DragDrop: "DragDrop", StatusBar: "StatusBar" } };
-global.document = { querySelector: () => el, createElement: () => ({}) };
+global.window = { addEventListener() {}, removeEventListener() {}, Uppy: { Uppy: FakeUppy, AwsS3: "AwsS3", Dashboard: "Dashboard", DragDrop: "DragDrop", StatusBar: "StatusBar" } };
+global.document = { querySelector: () => el, createElement: () => ({ setAttribute() {} }) };
 global.CustomEvent = class { constructor(type, init) { this.type = type; this.detail = init.detail; } };
 global.fetch = (url, init) => {
   calls.push({ url, body: JSON.parse(init.body) });
