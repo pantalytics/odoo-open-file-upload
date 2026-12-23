@@ -35,12 +35,14 @@ def routes(signer: Signer, base: str = "/uploads/{token}/s3") -> list[Route]:
 
     def endpoint_for(operation: str):
         async def endpoint(request: Request) -> JSONResponse:
-            raw = await request.body()
-            if len(raw) > MAX_BODY:
-                return JSONResponse({"error": "bad_request"}, status_code=413)
+            raw = b""
+            async for chunk in request.stream():
+                raw += chunk
+                if len(raw) > MAX_BODY:  # before the rest of it is in memory
+                    return JSONResponse({"error": "bad_request"}, status_code=413)
             try:
                 body = json.loads(raw or b"{}")
-            except ValueError:
+            except (ValueError, RecursionError):
                 return JSONResponse({"error": "bad_request"}, status_code=400)
             token = request.path_params["token"]
             # complete, put and create ask the bucket first: keep the loop free
