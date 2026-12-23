@@ -300,7 +300,8 @@ T["B76 on a slow line the waiting ends when bytes move again, not when they are 
   for (const [size, options, op] of [[60, {}, "put"], [24, { multipartFrom: 5 * MB }, "part"]]) { // one PUT, then parts
     S.reset(); await t.open({ options }); await t.page.evaluate(() => { window.waits = []; document.addEventListener("file-upload:waiting", (e) => waits.push(e.detail.waiting)); });
     const cdp = await t.ctx.newCDPSession(t.page); await cdp.send("Network.enable"); await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: 6 * MB });
-    S.faults = [{ op, drop: "before", times: op === "put" ? 5 : 12 }]; const f = sparse("slowline.zip", size * MB); await t.send(f);
+    S.faults = [{ op, drop: "before", ...(op === "put" ? { times: 5 } : {}) }]; const f = sparse("slowline.zip", size * MB); await t.send(f);
+    await t.until(() => t.page.evaluate(() => waits[0] === true), `${op}: waiting`); if (op === "part") S.faults = []; // Uppy itself tries each part four times
     await t.until(() => t.page.evaluate(() => waits.at(-1) === false), `${op}: the end of the waiting`);
     eq([S.objects.size, [...S.uploads.values()].reduce((n, u) => n + u.parts.size, 0)], [0, 0], `${op}: stored by then`); eq(await t.page.innerText(".file-upload-message"), "", "the line"); eq((await t.events()).length, 0, "events by then");
     await t.done(); whole(f); await cdp.detach();
