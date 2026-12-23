@@ -12,6 +12,8 @@ import pytest
 
 from odoo_open_file_upload import BucketError
 from odoo_open_file_upload.zip_ranged import (
+    MAX_DIRECTORY,
+    MAX_MEMBERS,
     RangedFile,
     ZipReadError,
     list_members,
@@ -107,6 +109,20 @@ def test_a_directory_over_the_cap_is_refused_before_it_is_fetched():
     assert len(list_members(_open(data))) == 2000
 
 
+def test_a_directory_of_too_many_entries_is_refused_before_it_is_unpacked():
+    """47 bytes an entry, some 450 in memory: bytes alone were no limit."""
+    data = _zip({f"f{i}": b"" for i in range(2000)})
+    assert _reason(_open, data, max_members=1999) == "too_large"
+    assert len(_open(data, max_members=2000).infolist()) == 2000
+
+
+def test_a_big_filestore_fits():
+    """300,000 files over 4 GB: 53 bytes of name and a zip64 offset each."""
+    entry = 46 + len("filestore/ab/" + "0" * 40) + 12
+    assert MAX_MEMBERS >= 300_000
+    assert MAX_MEMBERS * entry <= MAX_DIRECTORY
+
+
 # -- lies ----------------------------------------------------------------------------
 
 
@@ -120,6 +136,27 @@ def test_a_size_below_the_real_one_is_unreadable():
     archive = _open(raw)
     assert list_members(archive)[0].size == 1
     assert _reason(read_member, archive, "a", max_bytes=MiB) == "unreadable"
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_more_bytes_than_its_size_is_unreadable(method):
+    raw = _packed({"a": b"q" * 5000}, method)
+    struct.pack_into("<L", raw, _directory(raw) + 24, 4999)
+    assert _reason(read_member, _open(raw), "a", max_bytes=MiB) == "unreadable"
+
+
+def test_an_lzma_dictionary_is_no_larger_than_the_member():
+    """Its size is a claim of the member's own, and taken from memory at once."""
+    raw = _packed({"a": b"q" * 5000}, zipfile.ZIP_LZMA)
+    at = 30 + 1 + 4 + 1  # local header, name, lzma version and length, properties
+    assert struct.unpack_from("<L", raw, at)[0] >= 1 << 16
+    struct.pack_into("<L", raw, at, 1 << 30)
+    archive = _open(raw)
+    tracemalloc.start()
+    assert read_member(archive, "a", max_bytes=MiB) == b"q" * 5000
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 4 * MiB
 
 
 @pytest.mark.parametrize("claim", [10 * MiB, 0xFFFFFFFE])
@@ -243,3 +280,25 @@ def test_a_range_longer_than_asked_is_refused():
     with answers(more) as (url, _), pytest.raises(BucketError) as exc:
         RangedFile.at_url(url, 100, block=10).read(10)
     assert exc.value.reason == "bad_response"
+
+
+def test_a_whole_answer_is_no_range_even_if_it_says_so():
+    whole = http("200 OK", b"P", content_range="bytes 0-0/1")
+    with answers(whole) as (url, _), pytest.raises(BucketError) as exc:
+        open_at_url(url)
+    assert exc.value.reason == "bad_response"
+    assert "status 200" in exc.value.detail
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_a_damaged_member_read_by_line_is_unreadable(method):
+    data = b"".join(b"line %d %s\n" % (i, os.urandom(8).hex().encode()) for i in range(20_000))
+    raw = _packed({"a": data}, method)
+    with stream_member(_open(raw), "a") as member:
+        assert b"".join(member) == data
+    raw[len(raw) // 2 : len(raw) // 2 + 64] = bytes(64)
+    member = stream_member(_open(raw), "a")
+    with pytest.raises(ZipReadError) as exc:
+        for _ in member:
+            pass
+    assert exc.value.reason == "unreadable"

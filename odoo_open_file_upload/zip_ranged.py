@@ -20,7 +20,7 @@ with the archive raises ``ZipReadError`` with ``reason`` one of
 ``not_a_zip``, ``no_member``, ``encrypted``, ``unreadable`` (a CRC, damaged
 data, overlapping members or a compression method zipfile cannot undo),
 ``too_large`` (a member over the caller's cap, or a directory over
-``MAX_DIRECTORY``).
+``MAX_DIRECTORY`` or ``MAX_MEMBERS``).
 
 An archive is a stranger's: member names are as they stand in it (``../x`` and
 ``/etc/x`` included, so never use one as a path), and a size in the directory is
@@ -65,8 +65,11 @@ __all__ = [
 
 REASONS = ("not_a_zip", "no_member", "encrypted", "unreadable", "too_large")
 BLOCK = 256 * 1024
-MAX_DIRECTORY = 128 << 20
-"""The most of an archive's directory held in memory: over a million files."""
+MAX_DIRECTORY = 64 << 20
+"""The most bytes of an archive's directory read."""
+MAX_MEMBERS = 500_000
+"""The most entries in it. An entry of 47 bytes costs ten times that in memory, so
+bytes alone are no limit. A file of an Odoo filestore takes 99 to 111 bytes."""
 PIECE = 1 << 20  # what _Unpacked unpacks at once
 _DAMAGED = (
     zipfile.BadZipFile,
@@ -123,6 +126,7 @@ class RangedFile(io.RawIOBase):
         self._buf_start = 0
         self._buf = b""
         self._max_read: int | None = None
+        self._max_members = 0
         self.requests = 0
 
     @classmethod
@@ -206,7 +210,11 @@ class RangedFile(io.RawIOBase):
             self._buf_start, self._buf = start, data
             at = self._pos - start
         self._pos += size
-        return self._buf[at : at + size]
+        data = self._buf[at : at + size]
+        # Every entry starts with these bytes, whatever the end record counts.
+        if self._max_read is not None and data.count(b"PK\x01\x02") > self._max_members:
+            raise ZipReadError("too_large", f"over {self._max_members} entries")
+        return data
 
     def readinto(self, buffer) -> int:  # type: ignore[override]
         data = self.read(len(buffer))
@@ -254,15 +262,18 @@ def is_noise(info: zipfile.ZipInfo) -> bool:
     return name.rsplit("/", 1)[-1] in NOISE_NAMES
 
 
-def open_zip(source: IO[bytes], *, max_directory: int = MAX_DIRECTORY) -> zipfile.ZipFile:
+def open_zip(
+    source: IO[bytes], *, max_directory: int = MAX_DIRECTORY, max_members: int = MAX_MEMBERS
+) -> zipfile.ZipFile:
     """The archive in ``source`` (a ``RangedFile`` or any seekable file).
 
     In a ``RangedFile``, a directory over ``max_directory`` bytes is refused as
-    ``too_large`` before it is fetched.
+    ``too_large`` before it is fetched, one of more than ``max_members`` entries
+    before they are unpacked.
     """
     ranged = source if isinstance(source, RangedFile) else None
     if ranged is not None:
-        ranged._max_read = max_directory
+        ranged._max_read, ranged._max_members = max_directory, max_members
     try:
         return zipfile.ZipFile(source)
     except _DAMAGED as exc:
@@ -273,19 +284,28 @@ def open_zip(source: IO[bytes], *, max_directory: int = MAX_DIRECTORY) -> zipfil
 
 
 def open_in_bucket(
-    bucket: Bucket, key: str, size: int | None = None, *, max_directory: int = MAX_DIRECTORY
+    bucket: Bucket,
+    key: str,
+    size: int | None = None,
+    *,
+    max_directory: int = MAX_DIRECTORY,
+    max_members: int = MAX_MEMBERS,
 ) -> zipfile.ZipFile:
     """The archive stored under ``key``; give ``size`` when a listing has it."""
-    source = RangedFile.in_bucket(bucket, key, size)
-    return open_zip(source, max_directory=max_directory)  # type: ignore[arg-type]
+    source: IO[bytes] = RangedFile.in_bucket(bucket, key, size)  # type: ignore[assignment]
+    return open_zip(source, max_directory=max_directory, max_members=max_members)
 
 
 def open_at_url(
-    url: str, size: int | None = None, *, max_directory: int = MAX_DIRECTORY
+    url: str,
+    size: int | None = None,
+    *,
+    max_directory: int = MAX_DIRECTORY,
+    max_members: int = MAX_MEMBERS,
 ) -> zipfile.ZipFile:
     """The archive behind a presigned GET (see ``RangedFile.at_url``)."""
-    source = RangedFile.at_url(url, size)
-    return open_zip(source, max_directory=max_directory)  # type: ignore[arg-type]
+    source: IO[bytes] = RangedFile.at_url(url, size)  # type: ignore[assignment]
+    return open_zip(source, max_directory=max_directory, max_members=max_members)
 
 
 def list_members(archive: zipfile.ZipFile, *, skip_noise: bool = True) -> list[ZipMember]:
@@ -386,7 +406,10 @@ class _Member(io.BufferedIOBase):
     def __getattr__(self, name: str):
         if name.startswith("_"):
             raise AttributeError(name)
-        return getattr(self._member, name)
+        value = getattr(self._member, name)
+        if callable(value):  # `peek` too, which reading by line goes through
+            return lambda *args: self._try(value, *args)
+        return value
 
     def _try(self, do, *args):
         try:
