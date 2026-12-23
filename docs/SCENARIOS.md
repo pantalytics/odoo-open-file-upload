@@ -102,6 +102,9 @@ signatures, clocks, lengths and parts), `http` a test against a real local serve
 | B73 | person | another file's retry comes after one failed for good | the failure stays readable | unit `test_another_files_retry_does_not_wipe_a_failure` |
 | B74 | person | opens the page on plain http | nothing remembered, nothing resumed | unit `test_without_crypto_nothing_is_resumed_or_remembered` |
 | B75 | attacker | changes what localStorage remembers | dropped, starts over | unit `test_a_tampered_record_is_dropped` |
+| B76 | person | on a slow line the waiting ends when bytes move again, not when they are all there | the message goes while the bytes run, one PUT and parts | browser |
+| B77 | product | a page that destroys the drop zone in its error handler keeps the parts | nothing aborted, then only the missing parts | browser |
+| B78 | product | a page that destroys the drop zone in its done handler loses nothing | no abort, the object is there | browser |
 
 ## Tokens and seals
 
@@ -157,7 +160,7 @@ signatures, clocks, lengths and parts), `http` a test against a real local serve
 | S47 | person | any one byte damaged | the data or a reason, no other exception | unit `test_every_damaged_byte_gives_the_data_or_a_reason` |
 | S48 | attacker | a directory of many GB | `too_large` before it is fetched | unit `test_a_directory_over_the_cap_is_refused_before_it_is_fetched` |
 | S54 | attacker | a directory of a million tiny entries | `too_large` before they are unpacked | unit `test_a_directory_of_too_many_entries_is_refused_before_it_is_unpacked` |
-| S55 | person | a backup with 300,000 files in its filestore | opens | unit `test_a_big_filestore_fits` (sizes; opened once by hand, 180 MB) |
+| S55 | person | a backup with 300,000 files in its filestore | opens | unit `test_a_big_filestore_fits` (sizes; opened once by hand, 190 MB) |
 | S56 | attacker | an lzma member that claims a dictionary of 1 GB | only what the member can use | unit `test_an_lzma_dictionary_is_no_larger_than_the_member` |
 | S57 | worker | reads a damaged member line by line | `unreadable` | unit `test_a_damaged_member_read_by_line_is_unreadable` |
 | S49 | person | an encrypted member | `encrypted` | unit `test_an_encrypted_member_is_refused` |

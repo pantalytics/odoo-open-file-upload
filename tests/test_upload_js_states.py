@@ -52,6 +52,17 @@ def test_a_product_hears_the_waiting_start_and_end():
     assert (out["first"], out["after"], out["last"]) == (WAIT, "", f"a.zip: {LOST}")
 
 
+def test_the_waiting_ends_when_bytes_move_again():
+    out = run("progress")
+    assert out["lines"] == ["", WAIT, WAIT, WAIT, "", WAIT, WAIT, ""]
+    kinds = [e.get("waiting", e["type"]) for e in out["events"]]
+    assert kinds == [True, False, True, False, "error"]
+
+
+def test_done_and_error_come_after_uppy_let_go():
+    assert run("destroyed_in_handler")["within"] == [["error", False], ["done", False]]
+
+
 def test_offline_is_waiting_for_every_file_under_way():
     out = run("offline")
     assert out["events"] == [_waiting(f"{n}.zip", on) for on in (True, False) for n in "ab"]

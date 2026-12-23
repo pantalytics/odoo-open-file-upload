@@ -46,6 +46,7 @@ const key = s3opts.generateObjectKey(file);
     s3opts.generateObjectKey(file);
     try { await s3opts.signRequest({ method: "PUT", key }); } catch (e) { said.push([e.reason, e.message]); }
   }
+  await new Promise((r) => setTimeout(r, 5)); // done comes once Uppy has let go of the file
   console.log(JSON.stringify({
     calls, refused, events, said,
     // What Uppy's send() spreads into the request's headers.

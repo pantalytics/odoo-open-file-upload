@@ -38,7 +38,8 @@ PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Uplo
 window.events = [];
 ["done", "error"].forEach((n) => document.addEventListener("file-upload:" + n,
   (e) => events.push({ type: n, ...e.detail })));
-window.up = FileUpload.mount("#drop", Object.assign({ endpoint: "%s" }, %s));
+window.endpoint = "%s";
+window.up = FileUpload.mount("#drop", Object.assign({ endpoint }, %s));
 </script></body></html>"""
 
 

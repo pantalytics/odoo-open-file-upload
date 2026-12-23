@@ -137,11 +137,12 @@ looks like the end of the file.
 ### A zip from a stranger
 
 `zip_ranged` refuses with `ZipReadError`: damaged data is `unreadable`, a member
-over `max_bytes` is `too_large`, and so is a directory over `max_directory` (64 MiB) or
-of more than `max_members` entries (500,000). Opening one at that limit took 325 MB of
-memory, an Odoo backup with 300,000 files in its filestore 180 MB (measured 2026-12-23,
-Python 3.12). For a bigger one raise both.
-Two things stay with the caller:
+over `max_bytes` is `too_large`, and so is a directory over `max_directory` (40 MiB) or
+of more than `max_members` entries (500,000). An entry of an Odoo filestore takes 99 to
+111 bytes, so about 375,000 files fit. Opening a backup with 300,000 took 190 MB of
+memory; the costliest directory tried, names with emoji and a NUL, up to 435 MB, per
+open archive (measured 2026-12-23, Python 3.12). For a bigger backup raise
+`max_directory`, and `max_members` past 500,000.
 
 - `ZipMember.size` is the zip's own claim. Count the bytes while streaming.
 - `ZipMember.name` is given as it stands, `../` included. Never use it as a path.
@@ -188,7 +189,9 @@ person reads instead of the built-in English; `retrying` while it tries again),
 to wait for the connection or a busy server, `false` when it goes on, stops or is
 removed. `file-upload:error` comes once per file, after the last try, with
 `{name, reason, message}`. `message` is the sentence for people (`null` when the
-waiting ends). Both are sent on the element given to `mount`, on the page or not; once
+waiting ends). `done` and `error` come once Uppy has let go of the file, so a
+handler may call `destroy()`; the parts of a failed upload stay for the next try.
+All are sent on the element given to `mount`, on the page or not; once
 it is off the page they no longer bubble to `document`.
 `reason` is a word of the signer (below) or `unreachable`, `denied`, `refused`,
 `bad_response`, `not_found`, `file_changed`, `failed`. What went wrong also stands

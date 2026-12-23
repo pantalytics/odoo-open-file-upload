@@ -71,6 +71,18 @@ const scenarios = {
     for (let i = 0; i < 3; i++) { up.emit("upload-error", f, network()); await tick(); }
     out.last = line.textContent;
   },
+  async progress() {
+    const f = up.add("a", MB), sent = (n) => { up.emit("upload-progress", f, { bytesUploaded: n, bytesTotal: MB }); out.lines.push(line.textContent); };
+    out.lines = []; await up.begin("a"); sent(900);
+    up.emit("upload-error", f, network()); sent(500); sent(500); sent(100); sent(101); // 500 was there already
+    up.emit("upload-error", f, network()); sent(200); navigator.onLine = false; sent(300); navigator.onLine = true; sent(400);
+    await tick(); up.emit("upload-error", f, network()); // two delays: bytes alone do not count anew
+  },
+  async destroyed_in_handler() {
+    const f = up.add("a", MB); await up.begin("a"); let inside = true, within = [];
+    el.dispatchEvent = (e) => within.push([e.type.slice(12), inside]);
+    up.emit("upload-error", f, { status: 400 }); up.emit("upload-success", f, {}); inside = false; await tick(); out.within = within;
+  },
   async offline() {
     up.add("a", MB); up.add("b", MB); await up.begin("a", "b");
     navigator.onLine = false; win.offline(); out.first = line.textContent;
@@ -119,4 +131,4 @@ const scenarios = {
     }
   },
 };
-scenarios[scenario]().then(() => { console.log(JSON.stringify(out)); process.exit(0); }, (e) => { console.log(e.stack); process.exit(1); });
+scenarios[scenario]().then(tick).then(() => { console.log(JSON.stringify(out)); process.exit(0); }, (e) => { console.log(e.stack); process.exit(1); });

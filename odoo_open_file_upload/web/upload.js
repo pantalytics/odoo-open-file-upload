@@ -234,7 +234,8 @@
    *   dashboard           extra options for Uppy's Dashboard, e.g.
    *                       {theme: "auto"} (optional)
    *
-   * Returns the Uppy instance. Emits on `target`, bubbling:
+   * Returns the Uppy instance; destroy() may be called in the handlers of done and
+   * error, and keeps the parts of an upload that failed. Emits on `target`, bubbling:
    *   file-upload:done   detail {key, name, size, relativePath}; relativePath is
    *                      the path in a dropped folder, or null
    *   file-upload:waiting  detail {name, waiting, message}: true when a file waits
@@ -318,11 +319,17 @@
     function emit(name, detail) {
       el.dispatchEvent(new CustomEvent("file-upload:" + name, { bubbles: true, detail: detail }));
     }
+    // The end of a file, once Uppy has let go of it: a page that calls destroy() in
+    // its handler would otherwise have Uppy abort the upload, parts and all.
+    function end(name, detail) {
+      setTimeout(emit, 0, name, detail);
+    }
     // A file waits for the line or a busy server, or no longer does.
     function hold(id, on) {
       var mine = jobs.get(id);
       if (!mine || !!mine.waiting === on) return;
       mine.waiting = on;
+      mine.sent = null;
       show();
       emit("waiting", { name: mine.name, waiting: on, message: on ? waiting : null });
     }
@@ -501,6 +508,15 @@
       return body;
     }
 
+    // Bytes move again: the wait is over, long before a big part or file is there.
+    // The first number after a failure is what was there already.
+    uppy.on("upload-progress", function (file, progress) {
+      var mine = file && jobs.get(file.id);
+      if (!mine || !mine.waiting || navigator.onLine === false) return;
+      if (mine.sent != null && progress.bytesUploaded > mine.sent) hold(file.id, false);
+      else mine.sent = progress.bytesUploaded;
+    });
+
     // The first part that arrived: from here on there is something to go on from.
     uppy.on("s3-multipart:part-uploaded", function (file) {
       var mine = jobs.get(file.id);
@@ -544,7 +560,7 @@
       // The key the signer gave; the one in S3's answer has been through XML.
       var key = (mine && mine.key) || (response && response.body && response.body.key);
       forget(file.id, true);
-      emit("done", {
+      end("done", {
         key: key,
         name: file.name,
         size: file.size,
@@ -632,7 +648,7 @@
     });
 
     function tell(file, why) {
-      emit("error", { name: file && file.name, reason: why.reason, message: why.message });
+      end("error", { name: file && file.name, reason: why.reason, message: why.message });
     }
 
     // Dashboard says itself why a file is refused; the one-step mode does not.

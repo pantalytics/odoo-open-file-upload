@@ -296,6 +296,26 @@ T["B72 the X on a failed or waiting file takes its line away too"] = async (t) =
   await t.open(small({ options: { retryDelays: [] } })); S.faults = [{ op: "part", drop: "before" }]; await t.send(sparse("gone1.zip", 12 * MB)); await t.failed(); ok(/no connection/i.test(await line()), "says why"); await t.page.click(x); eq(await line(), "", "after a failure");
   await t.open(small()); await t.send(sparse("gone2.zip", 12 * MB)); await t.until(async () => /continues by itself/.test(await line()), "waits"); await t.page.click(x); eq(await line(), "", "while waiting");
 };
+T["B76 on a slow line the waiting ends when bytes move again, not when they are all there"] = async (t) => {
+  for (const [size, options, op] of [[60, {}, "put"], [24, { multipartFrom: 5 * MB }, "part"]]) { // one PUT, then parts
+    S.reset(); await t.open({ options }); await t.page.evaluate(() => { window.waits = []; document.addEventListener("file-upload:waiting", (e) => waits.push(e.detail.waiting)); });
+    const cdp = await t.ctx.newCDPSession(t.page); await cdp.send("Network.enable"); await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: 6 * MB });
+    S.faults = [{ op, drop: "before", times: op === "put" ? 5 : 12 }]; const f = sparse("slowline.zip", size * MB); await t.send(f);
+    await t.until(() => t.page.evaluate(() => waits.at(-1) === false), `${op}: the end of the waiting`);
+    eq([S.objects.size, [...S.uploads.values()].reduce((n, u) => n + u.parts.size, 0)], [0, 0], `${op}: stored by then`); eq(await t.page.innerText(".file-upload-message"), "", "the line"); eq((await t.events()).length, 0, "events by then");
+    await t.done(); whole(f); await cdp.detach();
+  }
+};
+T["B77 a page that destroys the drop zone in its error handler keeps the parts"] = async (t) => {
+  await t.open(small({ options: FAST })); await t.page.evaluate(() => document.addEventListener("file-upload:error", () => up.destroy())); const f = sparse("kept.zip", 60 * MB); S.faults = [{ op: "part", drop: "before", skip: 4 }]; await t.send(f); await t.failed(); await sleep(500);
+  eq(S.count("abort"), 0, "aborts"); const there = [...S.uploads.values()][0].parts.size; ok(there >= 2, `${there} parts there`);
+  S.faults = []; S.log = []; await t.page.evaluate(() => { up = FileUpload.mount("#drop", { endpoint, multipartFrom: 5 * 1024 * 1024 }); }); await t.send(f); await t.done(); whole(f); eq([S.count("create"), S.count("part")], [0, 8 - there], "only what was missing");
+};
+T["B78 a page that destroys the drop zone in its done handler loses nothing"] = async (t) => {
+  for (const [size, faults] of [[2, []], [40, []], [40, [{ op: "complete", drop: "after", times: 1 }]]]) { // one PUT, parts, a lost answer
+    S.reset(); S.faults = faults; await t.open(small()); await t.page.evaluate(() => document.addEventListener("file-upload:done", () => up.destroy())); const f = sparse("taken.zip", size * MB); await t.send(f); await t.done(); await sleep(500); whole(f); eq(S.count("abort"), 0, `aborts at ${size} MB, ${faults.length} faults`);
+  }
+};
 T["B65 one file fails for good, the others arrive"] = async (t) => { await t.open(small({ maxFile: 10 * MB })); await t.send([sparse("ok1.pdf", MB), sparse("toobig.pdf", 12 * MB), sparse("ok2.pdf", 2 * MB)]); await t.failed(); await t.done(2); eq((await t.events()).length, 3, "events"); eq(S.objects.size, 2, "objects"); };
 T["B66 the page takes the drop zone away half way (destroy)"] = async (t) => { await t.open(small()); S.delay = 300; await t.send(sparse("destroy.zip", 60 * MB)); await t.until(() => S.count("part") >= 2, "parts"); await t.page.evaluate(() => up.destroy()); await t.until(() => S.uploads.size === 0, "aborted in the bucket"); const n = S.count("part"); await sleep(600); eq(S.count("part"), n, "no more parts"); };
 T["B67 giving up, then the page's own new drop zone with the same file goes on"] = async (t) => { await t.open(small({ options: FAST })); const f = sparse("again.zip", 60 * MB); S.faults = [{ op: "part", drop: "before", skip: 4 }]; await t.send(f); await t.failed(); await t.page.evaluate(() => up.destroy()); const there = [...S.uploads.values()][0].parts.size; ok(there >= 2, "parts there"); S.faults = []; S.log = []; await t.open(small()); await t.send(f); await t.done(); whole(f); eq([S.count("create"), S.count("part")], [0, 8 - there], "only what was missing"); };
