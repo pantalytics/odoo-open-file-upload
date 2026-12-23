@@ -145,7 +145,11 @@ for (const [title, name] of Object.entries(NAMES)) {
   };
 }
 T["B16 a type that is not ASCII"] = async (t) => { await t.open(); await t.page.evaluate(() => up.addFile({ name: "a.bin", type: "application/é", data: new Blob(["x"]) })); await t.start(); await t.done(); };
-T["B17 the same file twice is one upload"] = async (t) => { await t.open(); const f = sparse("twice.pdf", MB); await t.pick(f); await t.pick(f).catch(() => {}); ok(/duplicate/i.test(await t.text()), "says so"); await t.start(); await t.done(); eq(S.objects.size, 1, "objects"); };
+T["B17 the same file twice is one upload"] = async (t) => { await t.open(); const f = sparse("twice.pdf", MB); await t.pick(f); await t.pick(f).catch(() => {}); ok(/duplicate/i.test(await t.text()), "says so");
+  // Uppy leaves its "Add more" panel open after a refusal; Back closes it.
+  const back = t.page.locator(".uppy-DashboardContent-back:visible"); await sleep(400); if (await back.count()) await back.last().click();
+  await t.start(); await t.done(); eq(S.objects.size, 1, "objects");
+};
 T["B18 a dropped folder: every file, with its path"] = async (t) => {
   await t.open(); await dropFolder(t); await t.start(); const d = await t.done(3);
   eq(d.map((e) => e.relativePath).sort(), ["photos/a.txt", "photos/sub/a.txt", "photos/sub/b.txt"], "paths"); eq(S.objects.size, 3, "objects");
@@ -179,7 +183,7 @@ T["B22 the connection breaks under a single PUT"] = async (t) => { await t.open(
 T["B23 our own server restarts during the upload"] = async (t) => {
   await t.open(small()); const f = sparse("deploy.zip", 60 * MB); S.delay = 100; let n = 0;
   await t.page.route("**/s3/part", (r) => (++n > 2 && n < 9 ? r.fulfill({ status: 502, contentType: "text/html", body: "<html>Bad gateway</html>" }) : r.continue()));
-  await t.send(f); await t.done(); whole(f);
+  await t.send(f); await t.until(async () => /continues by itself/.test(await t.text()), "says it goes on"); await t.done(); whole(f); ok(!/continues by itself/.test(await t.text()), "and stops saying so");
 };
 T["B24 a laptop asleep past the URLs' lifetime signs again"] = async (t) => {
   await t.open(small({ urlExpires: 2 })); const f = sparse("sleep.zip", 40 * MB); await t.pick(f);
@@ -267,6 +271,12 @@ T["B63 leaving out a file from the list before the start"] = async (t) => { awai
 T["B64 after one is done, another in the one-step mode"] = async (t) => { await t.open(small({ options: { mode: "dragdrop" } })); await t.pick(sparse("n1.zip", MB)); await t.done(1); await t.pick(sparse("n2.zip", MB)); await t.done(2); eq(S.objects.size, 2, "objects"); };
 T["B68 a refused file says why in the one-step mode too"] = async (t) => { await t.open({ options: { mode: "dragdrop", allowedFileTypes: [".zip"] } }); await t.pick(sparse("photo.jpg", MB)).catch(() => {}); ok(/You can only upload: .zip/.test(await t.text()), "says so"); await t.pick(sparse("fine.zip", MB)); await t.done(); ok(!/You can only/.test(await t.text()), "and stops saying so"); };
 T["B69 a product with its own words for a refused file is not doubled"] = async (t) => { await t.open({ options: { mode: "dragdrop", allowedFileTypes: [".zip"] } }); await t.page.evaluate(() => { window.no = 0; up.on("restriction-failed", () => { no++; }); }); await t.pick(sparse("photo.jpg", MB)).catch(() => {}); eq([await t.page.evaluate(() => no), await t.page.innerText(".file-upload-message")], [1, ""], "one voice"); };
+T["B70 on a phone, a failure of a file with a very long name stays on screen"] = async (t) => {
+  await t.open(small({ options: { retryDelays: [] } })); S.faults = [{ op: "part", drop: "before" }]; await t.send(sparse("x".repeat(180) + ".zip", 12 * MB)); await t.failed();
+  ok(/no connection/i.test(await t.page.innerText(".file-upload-message")), "says why"); eq(await t.page.evaluate(() => document.documentElement.scrollWidth), 390, "page width");
+  if (process.env.SHOTS) await t.page.screenshot({ path: path.join(process.env.SHOTS, "phone.png") });
+};
+T["B70 on a phone, a failure of a file with a very long name stays on screen"].size = PHONE;
 T["B65 one file fails for good, the others arrive"] = async (t) => { await t.open(small({ maxFile: 10 * MB })); await t.send([sparse("ok1.pdf", MB), sparse("toobig.pdf", 12 * MB), sparse("ok2.pdf", 2 * MB)]); await t.failed(); await t.done(2); eq((await t.events()).length, 3, "events"); eq(S.objects.size, 2, "objects"); };
 T["B66 the page takes the drop zone away half way (destroy)"] = async (t) => { await t.open(small()); S.delay = 300; await t.send(sparse("destroy.zip", 60 * MB)); await t.until(() => S.count("part") >= 2, "parts"); await t.page.evaluate(() => up.destroy()); await t.until(() => S.uploads.size === 0, "aborted in the bucket"); const n = S.count("part"); await sleep(600); eq(S.count("part"), n, "no more parts"); };
 T["B67 giving up, then the page's own new drop zone with the same file goes on"] = async (t) => { await t.open(small({ options: FAST })); const f = sparse("again.zip", 60 * MB); S.faults = [{ op: "part", drop: "before", skip: 4 }]; await t.send(f); await t.failed(); await t.page.evaluate(() => up.destroy()); const there = [...S.uploads.values()][0].parts.size; ok(there >= 2, "parts there"); S.faults = []; S.log = []; await t.open(small()); await t.send(f); await t.done(); whole(f); eq([S.count("create"), S.count("part")], [0, 8 - there], "only what was missing"); };
