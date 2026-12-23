@@ -65,7 +65,7 @@ __all__ = [
 
 REASONS = ("not_a_zip", "no_member", "encrypted", "unreadable", "too_large")
 BLOCK = 256 * 1024
-MAX_DIRECTORY = 64 << 20
+MAX_DIRECTORY = 40 << 20
 """The most bytes of an archive's directory read."""
 MAX_MEMBERS = 500_000
 """The most entries in it. An entry of 47 bytes costs ten times that in memory, so

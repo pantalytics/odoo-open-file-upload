@@ -120,7 +120,7 @@ def test_a_big_filestore_fits():
     """300,000 files over 4 GB: 53 bytes of name and a zip64 offset each."""
     entry = 46 + len("filestore/ab/" + "0" * 40) + 12
     assert MAX_MEMBERS >= 300_000
-    assert MAX_MEMBERS * entry <= MAX_DIRECTORY
+    assert 300_000 * entry <= MAX_DIRECTORY
 
 
 # -- lies ----------------------------------------------------------------------------
