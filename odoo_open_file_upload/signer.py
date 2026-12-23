@@ -42,7 +42,8 @@ token can make an uploaded object readable to the world (measured on Hetzner,
 see the README).
 
 Refusals raise ``SignRefused`` with one of: ``bad_request``, ``bad_key``,
-``too_large``, ``over_budget``, ``use_multipart``, ``unknown_operation``.
+``too_large``, ``over_budget``, ``use_multipart``, ``unknown_operation``,
+``incomplete``.
 """
 
 from __future__ import annotations
@@ -63,7 +64,10 @@ OPERATIONS = ("put", "create", "part", "list", "complete", "abort")
 MAX_SINGLE_PUT = 5 << 30  # S3's limit for one PutObject
 MAX_PARTS = 10000
 PART_SIZE = 8 << 20
-"""Every part but the last is exactly this long; each part URL signs its length."""
+"""Every part but the last is exactly this long, unless ``create`` was asked for
+another ``partSize``; each part URL signs its length."""
+MIN_PART_SIZE = 5 << 20  # S3's limits for one part
+MAX_PART_SIZE = 5 << 30
 
 _STATUS = {
     "bad_request": 400,
@@ -72,6 +76,7 @@ _STATUS = {
     "over_budget": 413,
     "use_multipart": 400,
     "unknown_operation": 404,
+    "incomplete": 409,
 }
 
 
@@ -157,18 +162,27 @@ class Signer:
     def _new_key(self, grant: tokens.Grant, body: Mapping[str, Any]) -> str:
         return f"{grant.prefix}{secrets.token_hex(8)}/{safe_name(_str(body, 'name', 1024))}"
 
-    def _size_sig(self, key: str, size: int) -> str:
+    def _size_sig(self, key: str, size: int, part_size: int = PART_SIZE) -> str:
         # The declared size of a multipart upload travels with the browser,
         # sealed, so each part URL can sign its exact length without state here.
-        msg = f"part-size\n{key}\n{size}".encode()
-        return hmac.new(self._secret, msg, hashlib.sha256).hexdigest()
+        msg = f"part-size\n{key}\n{size}"
+        if part_size != PART_SIZE:
+            msg += f"\n{part_size}"
+        return hmac.new(self._secret, msg.encode(), hashlib.sha256).hexdigest()
 
-    def _declared_size(self, key: str, body: Mapping[str, Any]) -> int:
+    def _declared_size(self, key: str, body: Mapping[str, Any]) -> tuple[int, int]:
+        """The size and part size ``create`` sealed."""
         size = _int(body, "size", 1)
+        part_size = self._part_size(body)
         sig = _str(body, "sizeSig", 128)
-        if not hmac.compare_digest(sig, self._size_sig(key, size)):
+        if not hmac.compare_digest(sig.encode(), self._size_sig(key, size, part_size).encode()):
             raise SignRefused("bad_request", "size is not the one create signed")
-        return size
+        return size, part_size
+
+    def _part_size(self, body: Mapping[str, Any]) -> int:
+        if body.get("partSize") is None:
+            return PART_SIZE
+        return _int(body, "partSize", MIN_PART_SIZE, MAX_PART_SIZE)
 
     def _key(self, grant: tokens.Grant, body: Mapping[str, Any]) -> str:
         key = _str(body, "key")
@@ -203,32 +217,39 @@ class Signer:
         return {"method": "PUT", "url": url, "key": key, "headers": dict(PRIVATE)}
 
     def create(self, token: str, body: Mapping[str, Any]) -> dict[str, Any]:
-        """Sign CreateMultipartUpload; ``body``: ``{name, type, size}``."""
+        """Sign CreateMultipartUpload; ``body``: ``{name, type, size}``.
+
+        An optional ``partSize`` (5 MiB to 5 GiB, 8 MiB without) keeps a big
+        file under the 1000 parts one ListParts answers, so it can resume.
+        """
         grant = self.grant(token)
         self._content_type(body)
         size = _int(body, "size", 1)
+        part_size = self._part_size(body)
         self._fits(grant, size)
-        if -(-size // PART_SIZE) > MAX_PARTS:
-            raise SignRefused("too_large", f"over {MAX_PARTS} parts of {PART_SIZE} bytes")
+        if -(-size // part_size) > MAX_PARTS:
+            raise SignRefused("too_large", f"over {MAX_PARTS} parts of {part_size} bytes")
         key = self._new_key(grant, body)
         url = self.bucket.presign_create(key, self.url_expires)
         # `size` and `sizeSig` come back with every part request (upload.js).
-        sig = self._size_sig(key, size)
+        sig = self._size_sig(key, size, part_size)
         out = {"method": "POST", "url": url, "key": key, "headers": dict(PRIVATE)}
+        if part_size != PART_SIZE:
+            out["partSize"] = part_size
         return {**out, "size": size, "sizeSig": sig}
 
     def part(self, token: str, body: Mapping[str, Any]) -> dict[str, Any]:
         """Sign one UploadPart bound to its length.
 
-        ``body``: ``{key, uploadId, partNumber, size, sizeSig}``, the last two as
-        ``create`` answered them.
+        ``body``: ``{key, uploadId, partNumber, size, sizeSig}``, the last two
+        (and ``partSize``, if it is there) as ``create`` answered them.
         """
         grant = self.grant(token)
         key = self._key(grant, body)
-        size = self._declared_size(key, body)
-        parts = -(-size // PART_SIZE)
+        size, part_size = self._declared_size(key, body)
+        parts = -(-size // part_size)
         number = _int(body, "partNumber", 1, parts)
-        length = PART_SIZE if number < parts else size - (parts - 1) * PART_SIZE
+        length = part_size if number < parts else size - (parts - 1) * part_size
         url = self.bucket.sign_part(
             key,
             _str(body, "uploadId"),
@@ -249,18 +270,32 @@ class Signer:
         """Measure the parts, then sign CompleteMultipartUpload.
 
         ``body``: ``{key, uploadId}``. An upload over a cap is aborted here.
+        With ``size`` and ``sizeSig`` too, as ``create`` answered them, parts
+        that do not add up to the size are refused as ``incomplete``, and an
+        upload that is already joined (the answer to an earlier complete got
+        lost) is answered with ``done: true``.
         """
         grant = self.grant(token)
         key = self._key(grant, body)
         upload_id = _str(body, "uploadId")
-        size = sum(p.size for p in self.bucket.list_parts(key, upload_id))
+        sealed = body.get("sizeSig") is not None
+        declared = self._declared_size(key, body)[0] if sealed else None
+        query = {"uploadId": upload_id}
+        out = {"method": "POST", "url": self.bucket.presign("POST", key, self.url_expires, query)}
+        try:
+            size = sum(p.size for p in self.bucket.list_parts(key, upload_id))
+        except BucketError as exc:
+            if exc.reason == "not_found" and sealed and self.bucket.head(key) == declared:
+                return {**out, "key": key, "done": True}
+            raise
         try:
             self._fits(grant, size)
         except SignRefused:
             self.bucket.abort(key, upload_id)
             raise
-        query = {"uploadId": upload_id}
-        return {"method": "POST", "url": self.bucket.presign("POST", key, self.url_expires, query)}
+        if sealed and size != declared:
+            raise SignRefused("incomplete", f"{size} of {declared} bytes are there")
+        return out
 
     def abort(self, token: str, body: Mapping[str, Any]) -> dict[str, Any]:
         """Sign AbortMultipartUpload; ``body``: ``{key, uploadId}``."""

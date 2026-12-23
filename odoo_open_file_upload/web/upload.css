@@ -27,6 +27,16 @@
   border-radius: var(--file-upload-radius);
 }
 
+.file-upload-message {
+  margin: 8px 0 0;
+  color: inherit;
+  font-family: var(--file-upload-font);
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.file-upload-message:empty,
 .file-upload-status:empty {
   display: none;
 }

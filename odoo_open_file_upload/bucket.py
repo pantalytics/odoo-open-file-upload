@@ -30,26 +30,21 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from . import sigv4
+from ._answers import LOST, BucketError, error_body
+from ._answers import NoRedirect as _NoRedirect
+from ._answers import error_detail as _error_detail
+from ._answers import find as _find
+from ._answers import reason_for as _reason_for
+from ._answers import strip as _strip
+from ._answers import text as _text
+from ._answers import xml as _xml
 
 __all__ = ["PRIVATE", "Bucket", "BucketError", "Part"]
 
 PRIVATE = {"x-amz-acl": "private"}
 """Signed into every request that makes an object; the client sends it as is."""
 
-REASONS = ("not_found", "denied", "refused", "unreachable", "bad_response", "misconfigured")
-_NS = "{http://s3.amazonaws.com/doc/2006-03-01/}"
 _ENV_FIELDS = ("ENDPOINT", "REGION", "BUCKET", "ACCESS_KEY", "SECRET_KEY")
-
-
-class BucketError(Exception):
-    """A bucket request failed; ``reason`` is one of ``REASONS``."""
-
-    def __init__(self, reason: str, detail: str = "") -> None:
-        if reason not in REASONS:
-            raise ValueError(f"unknown reason {reason!r}")
-        super().__init__(f"{reason}: {detail}" if detail else reason)
-        self.reason = reason
-        self.detail = detail
 
 
 @dataclass(frozen=True)
@@ -59,57 +54,6 @@ class Part:
     number: int
     etag: str
     size: int
-
-
-def _strip(tag: str) -> str:
-    return tag[len(_NS) :] if tag.startswith(_NS) else tag
-
-
-def _find(node: ET.Element, name: str) -> ET.Element | None:
-    for child in node:
-        if _strip(child.tag) == name:
-            return child
-    return None
-
-
-def _text(node: ET.Element, name: str) -> str:
-    child = _find(node, name)
-    if child is None or child.text is None:
-        raise BucketError("bad_response", f"missing <{name}>")
-    return child.text
-
-
-def _xml(body: bytes) -> ET.Element:
-    try:
-        return ET.fromstring(body)
-    except ET.ParseError as exc:
-        raise BucketError("bad_response", f"xml: {exc}") from None
-
-
-def _error_detail(status: int, body: bytes) -> str:
-    try:
-        root = ET.fromstring(body)
-        code = _find(root, "Code")
-        if code is not None and code.text:
-            return f"{status} {code.text}"
-    except ET.ParseError:
-        pass
-    return str(status)
-
-
-def _reason_for(status: int) -> str:
-    if status == 404:
-        return "not_found"
-    if status in (401, 403):
-        return "denied"
-    if 400 <= status < 500:
-        return "refused"
-    return "bad_response"
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):  # a signed request must not wander
-        return None
 
 
 class Bucket:
@@ -262,12 +206,11 @@ class Bucket:
             resp = self._opener.open(req, timeout=self.timeout)
         except urllib.error.HTTPError as exc:
             status = exc.code
-            data = exc.read() if method != "HEAD" else b""
-            exc.close()
+            data = error_body(exc)
             if status in tuple(expect):
                 return _Kept(status, data, exc.headers)
             raise BucketError(_reason_for(status), _error_detail(status, data)) from None
-        except OSError as exc:  # URLError, timeouts, resets
+        except LOST as exc:  # URLError, timeouts, resets
             reason = getattr(exc, "reason", exc)
             raise BucketError("unreachable", str(reason)) from None
         if resp.status not in tuple(expect):
@@ -279,7 +222,7 @@ class Bucket:
         resp = self._request(method, key, **kw)
         try:
             return resp.read(), resp.headers
-        except OSError as exc:
+        except LOST as exc:
             raise BucketError("unreachable", str(exc)) from None
         finally:
             resp.close()
@@ -364,21 +307,30 @@ class Bucket:
 
         ``start`` resumes from a byte offset (a ranged GET), so a caller that
         lost the connection halfway through a 20 GiB file can go on from
-        where it was.
+        where it was. A connection that ends before the last byte raises
+        ``unreachable``: what was yielded is never taken for the whole object.
         """
         _check_key(key)
         headers = {"range": f"bytes={start}-"} if start else None
         resp = self._request("GET", key, headers=headers, expect=(206,) if start else (200,))
 
+        header = resp.headers.get("content-length", "")
+        length = int(header) if header.isdigit() else None
+
         def chunks() -> Iterator[bytes]:
+            got = 0
             try:
                 while True:
                     try:
                         data = resp.read(chunk_size)
-                    except OSError as exc:
+                    except LOST as exc:
                         raise BucketError("unreachable", str(exc)) from None
                     if not data:
+                        # http.client ends a sized read quietly when the peer hangs up
+                        if length is not None and got != length:
+                            raise BucketError("unreachable", f"closed at {got} of {length} bytes")
                         return
+                    got += len(data)
                     yield data
             finally:
                 resp.close()

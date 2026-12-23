@@ -29,4 +29,7 @@ To update: `npm pack uppy@<version>`, copy `package/dist/uppy.min.js`,
 check `upload.js` against that version's `@uppy/aws-s3` (`signRequest`, the
 request shapes in `s3-client/types.ts`, and that the `headers` it returns are
 sent with the request: `x-amz-acl: private` is signed, so a request without it
-fails). `tests/test_upload_js.py` pins that last part in the bundle.
+fails). `tests/test_upload_js.py` pins that last part in the bundle. Then run
+`node tools/e2e/run.cjs`: going on after a failure or a reload uses
+`uppy.retryUpload` in `upload-error`, a preprocessor, and `file.s3Multipart`
+(`{key, uploadId}`), which are Uppy's internals as much as its API.

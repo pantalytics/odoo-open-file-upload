@@ -138,7 +138,7 @@ def issue(
 def verify(secret: bytes, token: str, *, now: float | None = None) -> Grant:
     """Check a token and return its ``Grant``, or raise ``TokenRefused``."""
     _check_secret(secret)
-    if not isinstance(token, str) or len(token) > MAX_TOKEN_CHARS:
+    if not isinstance(token, str) or len(token) > MAX_TOKEN_CHARS or not token.isascii():
         raise TokenRefused("malformed")
     pieces = token.split(".")
     if len(pieces) != 3 or pieces[0] != VERSION:

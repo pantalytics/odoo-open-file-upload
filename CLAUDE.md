@@ -37,6 +37,7 @@ Licence: MIT. This is a **public** repository.
 | Path | What |
 |---|---|
 | `odoo_open_file_upload/sigv4.py` | SigV4: `presign` (query auth) and `sign_headers` (header auth) |
+| `odoo_open_file_upload/_answers.py` | What a bucket answers: `BucketError`, its reasons, reading XML and errors |
 | `odoo_open_file_upload/bucket.py` | `Bucket` over urllib, `BucketError`, `from_env`, `ensure_rules` |
 | `odoo_open_file_upload/tokens.py` | `issue`, `verify`, `Grant`, `TokenRefused` |
 | `odoo_open_file_upload/signer.py` | `Signer`: put, create, part, list, complete, abort, check, handle |
@@ -44,7 +45,9 @@ Licence: MIT. This is a **public** repository.
 | `odoo_open_file_upload/starlette.py` | `routes(signer)`, `static()` |
 | `odoo_open_file_upload/web/` | `upload.js`, `upload.css`, vendored Uppy, `VENDOR.md` |
 | `scripts/spikes/object_storage_uploads/` | The real-bucket check (boto3 as reference, spike only) |
-| `tests/` | SigV4 vectors, tokens, signer, routes, `upload.js` (node), round trip against moto |
+| `tools/e2e/` | The drop zone in a real browser: `run.cjs` (scenarios), `bucket.cjs` (a strict S3 stand-in), `page.py` |
+| `docs/SCENARIOS.md` | Every scenario and what covers it; one nobody ran is `✗` |
+| `tests/` | SigV4 vectors, tokens, signer, routes, `upload.js` (node, two harnesses), round trip against moto |
 
 ## Tests
 
@@ -57,8 +60,12 @@ expiry and signature correctness are tested at unit level (AWS's published
 SigV4 examples in `tests/test_sigv4.py`). A real Hetzner bucket is not part
 of the tests; write down what was measured there, and when, in the README.
 
+`node tools/e2e/run.cjs [filter]` runs the browser scenarios (README,
+"Development"). Not in CI; run it after a change to `web/` or the signer.
+
 ## Updating Uppy
 
 See `odoo_open_file_upload/web/VENDOR.md`. Check `upload.js` against the new
 `@uppy/aws-s3` (`signRequest` and the request shapes) and run
-`tests/test_upload_js.py`.
+`tests/test_upload_js.py` and `tools/e2e/run.cjs`: retries, resume and the
+messages lean on Uppy's events and on `file.s3Multipart`.
