@@ -35,7 +35,7 @@ Python 3.10 or newer. No runtime dependencies; `pip install
    complete for a big one), `upload.js` asks the product's server for a
    presigned URL, and Uppy sends the request to the bucket itself.
 4. When a file is done the page gets a `file-upload:done` event with
-   `{key, name, size}`, and the product's backend reads the file from the
+   `{key, name, size, relativePath}`, and the product's backend reads the file from the
    bucket when it needs it (`get_range`, `open_stream`), then deletes it.
 
 Every object is private: `x-amz-acl: private` is signed into every request
@@ -49,6 +49,21 @@ the bucket refuses a bigger body. A multipart upload is measured before
 `complete` is signed and aborted when it is over. Uploads running side by
 side are each checked against what is already stored, so call
 `signer.check(token, key)` before using a file.
+
+### When something goes wrong on the way
+
+- **Connection lost, bucket or server busy**: the upload goes on by itself, for
+  about four minutes without a single part arriving (`retryDelays`), at once when
+  the browser is back online. URLs that ran out during a laptop's sleep are signed
+  again. After that Uppy's Retry goes on with the parts that are there.
+- **Page reloaded, or the token ran out**: the person chooses the same file again
+  and a multipart upload goes on where it was, provided the new token has the same
+  key prefix and the server the same secret. The browser remembers the upload in
+  localStorage (key, upload id, size; no token) for a week at most; `resume: false`
+  switches it off. Two tabs never go on with the same upload.
+- **File changed or deleted during the upload**: it stops with `file_changed`.
+- **A part missing at the end**: `complete` refuses with `incomplete`.
+- **Leaving the page** while uploading: the browser asks first.
 
 ## Settings
 
@@ -111,6 +126,21 @@ must fetch the file itself can be given `bucket.presign_get(key, expires)`,
 and `zip_ranged.open_at_url(url)` opens the backup zip over that link alone,
 reading `dump.sql` without the filestore around it.
 
+A stream the connection cut short raises `BucketError("unreachable")`; it never
+looks like the end of the file.
+
+### A zip from a stranger
+
+`zip_ranged` refuses with `ZipReadError`: damaged data is `unreadable`, a member
+over `max_bytes` and a directory over `max_directory` (128 MiB) are `too_large`.
+Two things stay with the caller:
+
+- `ZipMember.size` is the zip's own claim. Count the bytes while streaming.
+- `ZipMember.name` is given as it stands, `../` included. Never use it as a path.
+
+`open_at_url` takes only http and https and follows no redirect, but does not judge
+the host. A link that came from a user is checked by the product first.
+
 Tokens can carry the product's own fields: `issue(..., extra={"kind": "batch"})`
 signs them with the rest and `verify` hands them back as `grant.extra`
 (readable by the holder, so no secrets there).
@@ -141,10 +171,15 @@ Serve `web/` (the `static()` route does) and put this in the page:
 Options: `mode` (`"dashboard"` or `"dragdrop"`), `multipartFrom` (bytes,
 default 100 MB), `maxFileSize`, `maxTotalFileSize`, `maxNumberOfFiles`,
 `allowedFileTypes`, `note`, `height`, `messages` (`{reason: text}`, what a
-person reads when the signer refuses), `locale`, `uppy` (extra core options),
-`dashboard` (extra Dashboard options, e.g. `{theme: "auto"}`).
-Failures emit `file-upload:error` with `{name, reason}`. Nothing is loaded
-from a CDN.
+person reads instead of the built-in English; `retrying` while it tries again),
+`retryDelays` (seconds between tries, `[]` for none), `resume` (default `true`),
+`locale`, `uppy` (extra core options), `dashboard` (extra Dashboard options, e.g.
+`{theme: "auto"}`). Nothing is loaded from a CDN.
+
+`file-upload:error` comes once per file, after the last try, with `{name, reason}`.
+`reason` is a word of the signer (below) or `unreachable`, `denied`, `refused`,
+`bad_response`, `not_found`, `file_changed`, `failed`. What went wrong also stands
+in a line under the drop zone, class `file-upload-message`.
 
 To restyle, set the CSS variables from `upload.css` on any ancestor:
 `--file-upload-accent`, `--file-upload-accent-hover`, `--file-upload-danger`,
@@ -159,11 +194,17 @@ and out:
 | Route | Body | Answer | Uppy 4/5 name |
 |---|---|---|---|
 | `{base}/put` | `{name, type, size}` | `{url, key, headers}` | `getUploadParameters` |
-| `{base}/create` | `{name, type, size}` | `{url, key, headers, size, sizeSig}` | `createMultipartUpload` |
-| `{base}/part` | `{key, uploadId, partNumber, size, sizeSig}` | `{url}` | `signPart` |
+| `{base}/create` | `{name, type, size, partSize?}` | `{url, key, headers, size, sizeSig, partSize?}` | `createMultipartUpload` |
+| `{base}/part` | `{key, uploadId, partNumber, size, sizeSig, partSize?}` | `{url}` | `signPart` |
 | `{base}/list` | `{key, uploadId}` | `{url}` | `listParts` |
-| `{base}/complete` | `{key, uploadId}` | `{url}` | `completeMultipartUpload` |
+| `{base}/complete` | `{key, uploadId, size?, sizeSig?, partSize?}` | `{url}` or `{url, key, done}` | `completeMultipartUpload` |
 | `{base}/abort` | `{key, uploadId}` | `{url}` | `abortMultipartUpload` |
+
+`partSize` (5 MiB to 5 GiB, default 8 MiB) is for files over 7.8 GiB: one ListParts
+answers 1000 parts and a resume must see them all, so `upload.js` asks for bigger
+parts. `size` and `sizeSig` at `complete` make the signer check that every part is
+there; `done` says the object is already whole, because the answer to an earlier
+`complete` was lost. A client that sends none of these gets what 0.1.2 gave.
 
 Uppy 6 asks one `signRequest` callback for every S3 request; `upload.js` maps
 each to its route, and the browser then sends that request to the bucket.
@@ -173,7 +214,7 @@ out or sends another value fails the signature. Parts, list, complete and
 abort take no ACL in S3, so they carry no headers.
 Errors answer `{"error": <reason>}`: `expired`, `bad_signature`, `malformed`
 (401); `bad_request`, `use_multipart` (400); `bad_key` (403); `too_large`,
-`over_budget` (413); `not_found` (404); the bucket's `denied`, `refused`,
+`over_budget` (413); `not_found` (404); `incomplete` (409); the bucket's `denied`, `refused`,
 `unreachable`, `bad_response` (502).
 
 Another framework can call `signer.handle(operation, token, body)`, which
@@ -197,6 +238,9 @@ included, so "one hour" cannot be expressed.
 - Endpoints are per location, e.g. `https://fsn1.your-objectstorage.com`;
   the region is the location (`fsn1`).
 - Both addressing styles exist; the default here is path-style.
+- Limits that matter here ([its docs](https://docs.hetzner.com/storage/object-storage/overview)):
+  5 GB per PUT or part, 10,000 parts, 750 requests a second per bucket and per
+  source IP. A bucket that says SlowDown is asked again later.
 - One bucket per environment, private, CORS for the product's own origin.
 - **Uploaded objects could be made public before 0.1.2.** Measured
   2026-12-21 on a real bucket in Nuremberg (nbg1): a presigned PUT from
@@ -222,11 +266,21 @@ python -m venv .venv && .venv/bin/pip install -e ".[dev]"
 .venv/bin/ruff format --check . && .venv/bin/ruff check . && .venv/bin/pytest -q
 ```
 
+In a real browser (Chromium, desktop and 390 px), against a local bucket that checks
+signatures, expiry, clocks, lengths and parts, and stores nothing:
+
+```bash
+.venv/bin/pip install -e ".[e2e]" && npm install --no-save playwright && npx playwright install chromium
+node tools/e2e/run.cjs            # all, about five minutes; or a filter: 'B2|B40'
+```
+
+[docs/SCENARIOS.md](docs/SCENARIOS.md) lists every scenario and what covers it.
+
 The round-trip tests start `moto_server` on a free local port. The `upload.js`
 test needs `node`. No test reaches beyond localhost.
 
 ## Releasing
 
-Raise `version` in `pyproject.toml` and merge to main. `release.yml` then tags
+Raise `version` in `pyproject.toml` and `__version__`, and merge to main. `release.yml` then tags
 `v<version>`, makes the GitHub release with the built files, and publishes
 the same build to PyPI through trusted publishing (no token in the repo).
