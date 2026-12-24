@@ -67,6 +67,8 @@ side are each checked against what is already stored, so call
   It needs `navigator.locks` and `crypto.subtle`, so https (or localhost): on plain
   http nothing is remembered and a reload starts over.
 - **File changed or deleted during the upload**: it stops with `file_changed`.
+- **The bucket is full** (its disk or its quota): it stops at once with `storage_full`.
+  `over_budget` is about the token's own total.
 - **A part missing at the end**: `complete` refuses with `incomplete`.
 - **Leaving the page** while uploading: the browser asks first.
 
@@ -144,6 +146,9 @@ memory; the costliest directory tried, names with emoji and a NUL, up to 435 MB,
 open archive (measured 2026-12-23, Python 3.12). For a bigger backup raise
 `max_directory`, and `max_members` past 500,000.
 
+A ranged GET that breaks, or meets a busy bucket, is sent again three times, so one
+lost request does not end the reading of a large member. An empty file is `not_a_zip`.
+
 - `ZipMember.size` is the zip's own claim. Count the bytes while streaming.
 - `ZipMember.name` is given as it stands, `../` included. Never use it as a path.
 
@@ -194,7 +199,7 @@ handler may call `destroy()`; the parts of a failed upload stay for the next try
 All are sent on the element given to `mount`, on the page or not; once
 it is off the page they no longer bubble to `document`.
 `reason` is a word of the signer (below) or `unreachable`, `denied`, `refused`,
-`bad_response`, `not_found`, `file_changed`, `failed`. What went wrong also stands
+`bad_response`, `not_found`, `file_changed`, `storage_full`, `failed`. What went wrong also stands
 in a line under the drop zone, class `file-upload-message`. Use these events, not
 Uppy's `complete`: that one also comes, with the file under `failed`, each time an
 upload stops and is then tried again by itself.
