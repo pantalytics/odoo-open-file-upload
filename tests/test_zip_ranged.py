@@ -8,7 +8,7 @@ import zipfile
 
 import pytest
 
-from odoo_open_file_upload import BucketError
+from odoo_open_file_upload import BucketError, zip_ranged
 from odoo_open_file_upload.zip_ranged import (
     RangedFile,
     ZipMember,
@@ -183,3 +183,59 @@ def test_a_missing_object_is_a_bucket_error(bucket):
     with pytest.raises(BucketError) as exc:
         open_at_url(bucket.presign_get("nothing/here.zip", 600))
     assert exc.value.reason in ("not_found", "refused")
+
+
+def _breaking(data: bytes, *errors: BucketError):
+    """A fetch that fails with each of ``errors`` first, from its third request on."""
+    left, calls = list(errors), []
+
+    def fetch(start, end):
+        calls.append(start)
+        if left and len(calls) > 2:
+            raise left.pop(0)
+        return data[start : end + 1]
+
+    return fetch, calls
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        BucketError("unreachable", "reset"),
+        BucketError("bad_response", "503 SlowDown"),
+        BucketError("refused", "429 TooManyRequests"),
+    ],
+    ids=str,
+)
+def test_a_break_half_way_a_large_member_is_tried_again(monkeypatch, error):
+    monkeypatch.setattr(zip_ranged, "RETRY_DELAYS", (0, 0, 0))
+    big = os.urandom(1 << 20)
+    data = _zip({"dump.sql": big}, zipfile.ZIP_STORED)
+    fetch, _ = _breaking(data, error, error, error)
+    archive = open_zip(RangedFile(fetch, len(data), block=64 * 1024))
+    with stream_member(archive, "dump.sql") as member:
+        assert b"".join(iter(lambda: member.read(100_000), b"")) == big
+
+
+def test_a_break_that_lasts_and_a_refusal_are_raised(monkeypatch):
+    monkeypatch.setattr(zip_ranged, "RETRY_DELAYS", (0, 0, 0))
+    for error, tries in [
+        (BucketError("unreachable", "reset"), 4),
+        (BucketError("denied", "403 AccessDenied"), 1),
+    ]:
+        fetch, calls = _breaking(bytes(5000), *[error] * 9)
+        ranged = RangedFile(fetch, 5000, block=1000)
+        ranged.read(1000), ranged.read(1000)
+        with pytest.raises(BucketError) as exc:
+            ranged.read(1000)
+        assert (exc.value.reason, len(calls)) == (error.reason, 2 + tries)
+
+
+def test_an_empty_file_behind_a_link_is_not_a_zip(bucket):
+    _put(bucket, "jobs/x/empty.zip", b"")
+    with pytest.raises(ZipReadError) as exc:
+        open_at_url(bucket.presign_get("jobs/x/empty.zip", 60))
+    assert exc.value.reason == "not_a_zip"
+    with pytest.raises(ZipReadError) as exc:
+        open_in_bucket(bucket, "jobs/x/empty.zip")
+    assert exc.value.reason == "not_a_zip"
