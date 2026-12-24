@@ -38,6 +38,7 @@ import io
 import lzma
 import re
 import struct
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -70,6 +71,8 @@ MAX_DIRECTORY = 40 << 20
 MAX_MEMBERS = 500_000
 """The most entries in it. An entry of 47 bytes costs ten times that in memory, so
 bytes alone are no limit. A file of an Odoo filestore takes 99 to 111 bytes."""
+RETRY_DELAYS = (0.5, 2.0, 5.0)
+"""Seconds before a ranged GET that broke, or met a busy bucket, is sent again."""
 PIECE = 1 << 20  # what _Unpacked unpacks at once
 _DAMAGED = (
     zipfile.BadZipFile,
@@ -155,10 +158,7 @@ class RangedFile(io.RawIOBase):
             body, _ = _ranged_get(opener, url, start, end, timeout)
             return body
 
-        if size is None:
-            _, total = _ranged_get(opener, url, 0, 0, timeout)
-        else:
-            total = size
+        total = _size_at(opener, url, timeout) if size is None else size
         return cls(fetch, total, block=block)
 
     @property
@@ -203,7 +203,7 @@ class RangedFile(io.RawIOBase):
                 # record, a zip64 locator and usually the directory come back
                 # in one request.
                 start = max(0, min(start, self._size - self._block))
-            data = self._fetch(start, end - 1)
+            data = self._fetched(start, end - 1)
             self.requests += 1
             if len(data) != end - start:
                 raise BucketError("bad_response", f"asked {end - start} bytes, got {len(data)}")
@@ -215,6 +215,18 @@ class RangedFile(io.RawIOBase):
         if self._max_read is not None and data.count(b"PK\x01\x02") > self._max_members:
             raise ZipReadError("too_large", f"over {self._max_members} entries")
         return data
+
+    def _fetched(self, start: int, end: int) -> bytes:
+        """One ranged GET, tried again when it broke: a member of 10 GB takes 40,000."""
+        for wait in RETRY_DELAYS:
+            try:
+                return self._fetch(start, end)
+            except BucketError as exc:
+                busy = exc.detail[:3] in ("429", "500", "502", "503", "504")
+                if exc.reason != "unreachable" and not busy:
+                    raise
+            time.sleep(wait)
+        return self._fetch(start, end)
 
     def readinto(self, buffer) -> int:  # type: ignore[override]
         data = self.read(len(buffer))
@@ -238,6 +250,16 @@ def _ranged_get(opener, url: str, start: int, end: int, timeout: float) -> tuple
     if not match:
         raise BucketError("bad_response", "a range without its total")
     return body, int(match.group(1))
+
+
+def _size_at(opener, url: str, timeout: float) -> int:
+    """The object's size, by its first byte; an empty object has none (HTTP 416)."""
+    try:
+        return _ranged_get(opener, url, 0, 0, timeout)[1]
+    except BucketError as exc:
+        if exc.detail[:3] == "416":
+            return 0
+        raise
 
 
 @dataclass(frozen=True)

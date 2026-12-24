@@ -99,6 +99,17 @@ def test_a_programming_error_is_logged_not_shown():
     assert "x is not a function" in out["logged"][0]
 
 
+def test_what_the_bucket_says_is_final_or_not():
+    full = "a.zip: The storage is full. Try again later."
+    assert run("bucket_says")["said"] == [*["goes on"] * 4, full, full, f"a.zip: {STOPPED}"]
+
+
+def test_a_put_whose_answer_got_lost_goes_to_the_same_key():
+    out = run("put_again")
+    assert out["urls"] == ["u1", "u1", "u2"]
+    assert out["events"][-1]["key"] == "p/2"
+
+
 def test_complete_that_says_done_is_not_asked_twice():
     out = run("done_already")
     assert out["posts"] == ["complete"]

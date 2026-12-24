@@ -67,7 +67,7 @@ class Tab {
   offline(v) { return this.ctx.setOffline(v); }
 }
 async function tab(size, ctx) {
-  ctx = ctx || (await browser.newContext({ viewport: size || { width: 1280, height: 800 } }));
+  ctx = ctx || (await browser.newContext({ viewport: size || { width: 1440, height: 900 } }));
   const page = await ctx.newPage();
   const t = new Tab(page, ctx);
   page.errors = [];
@@ -320,6 +320,54 @@ T["B78 a page that destroys the drop zone in its done handler loses nothing"] = 
 T["B65 one file fails for good, the others arrive"] = async (t) => { await t.open(small({ maxFile: 10 * MB })); await t.send([sparse("ok1.pdf", MB), sparse("toobig.pdf", 12 * MB), sparse("ok2.pdf", 2 * MB)]); await t.failed(); await t.done(2); eq((await t.events()).length, 3, "events"); eq(S.objects.size, 2, "objects"); };
 T["B66 the page takes the drop zone away half way (destroy)"] = async (t) => { await t.open(small()); S.delay = 300; await t.send(sparse("destroy.zip", 60 * MB)); await t.until(() => S.count("part") >= 2, "parts"); await t.page.evaluate(() => up.destroy()); await t.until(() => S.uploads.size === 0, "aborted in the bucket"); const n = S.count("part"); await sleep(600); eq(S.count("part"), n, "no more parts"); };
 T["B67 giving up, then the page's own new drop zone with the same file goes on"] = async (t) => { await t.open(small({ options: FAST })); const f = sparse("again.zip", 60 * MB); S.faults = [{ op: "part", drop: "before", skip: 4 }]; await t.send(f); await t.failed(); await t.page.evaluate(() => up.destroy()); const there = [...S.uploads.values()][0].parts.size; ok(there >= 2, "parts there"); S.faults = []; S.log = []; await t.open(small()); await t.send(f); await t.done(); whole(f); eq([S.count("create"), S.count("part")], [0, 8 - there], "only what was missing"); };
+
+// -- round three: answers that are not final, a full bucket, two at once
+const kept = () => S.log.filter((l) => l.op === "put" && !l.refused).length;
+T["B80 400 RequestTimeout on a slow line's parts: goes on by itself"] = async (t) => { await t.open(small()); const f = sparse("starved.zip", 40 * MB); S.faults = [{ op: "part", status: 400, code: "RequestTimeout", times: 3, skip: 1 }]; await t.send(f); await t.done(); whole(f); eq(S.count("create"), 1, "creates"); };
+T["B81 400 RequestTimeout on a single PUT: goes on by itself"] = async (t) => { await t.open(); const f = sparse("starved.pdf", 4 * MB); S.faults = [{ op: "put", status: 400, code: "RequestTimeout", times: 2 }]; await t.send(f); await t.done(); whole(f); };
+for (const [title, op, size, status, code] of [["B82 the bucket's disk is full (507)", "part", 20, 507, "XMinioStorageFull"], ["B83 the bucket's quota is used up (403), on a phone", "put", 2, 403, "QuotaExceeded"]]) {
+  T[`${title}: says so at once, Retry works when there is room`] = async (t) => {
+    await t.open(small()); const f = sparse("full.zip", size * MB); S.faults = [{ op, status, code }]; await t.send(f);
+    eq((await t.failed(15000)).reason, "storage_full", "reason"); const said = await t.text(); ok(/storage is full/i.test(said), "says so"); ok(!/Connection lost|QuotaExceeded|507|403/.test(said), "nothing else"); eq(await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "fits");
+    if (process.env.SHOTS) await t.page.screenshot({ path: path.join(process.env.SHOTS, `full-${status}.png`) });
+    S.faults = []; await t.page.click(".uppy-StatusBar-actionBtn--retry"); await t.done(); whole(f);
+  };
+}
+T["B83 the bucket's quota is used up (403), on a phone: says so at once, Retry works when there is room"].size = PHONE;
+T["B84 a PUT that arrived but whose answer was lost is stored once"] = async (t) => { await t.open({ total: 5 * MB }); const f = sparse("once.pdf", 3 * MB); S.faults = [{ op: "put", drop: "after", times: 5 }]; await t.send(f); await t.done(); eq(kept(), 6, "puts"); whole(f); };
+T["B85 the line goes down right after a PUT arrived: stored once"] = async (t) => {
+  await t.open({ total: 5 * MB }); const f = sparse("down.pdf", 3 * MB); S.faults = [{ op: "put", drop: "after", delay: 1500, times: 1 }]; await t.send(f); await t.until(() => S.bytes >= 3 * MB, "sent"); await t.offline(true); await t.until(() => S.objects.size === 1, "stored"); await sleep(1000); await t.offline(false); await t.done(); whole(f);
+};
+T["B86 a lost answer and then a URL that ran out: signed again, done"] = async (t) => { await t.open({ urlExpires: 1 }); const f = sparse("late.pdf", MB); S.faults = [{ op: "put", drop: "after", delay: 700, times: 4 }]; await t.send(f); const [d] = await t.done(); ok(S.objects.has(d.key), "the key is there"); ok(S.log.some((l) => l.refused === "AccessDenied"), "a URL ran out on the way"); };
+T["B87 complete answers 200 with an error in it: asked again, done"] = async (t) => { await t.open(small()); const f = sparse("late200.zip", 20 * MB); S.faults = [{ op: "complete", status: 200, code: "InternalError", times: 1 }]; await t.send(f); await t.done(); whole(f); eq(S.count("create"), 1, "creates"); };
+T["B88 two tabs, two files, room for one: the first whole, the second told why"] = async (t) => {
+  const o = small({ total: 30 * MB }); await t.open(o); const a = sparse("one.zip", 20 * MB), b = sparse("two.zip", 28 * MB); S.delay = 300; await t.send(a); await t.until(() => S.count("part") >= 2, "parts"); const t2 = await (await tab(null, t.ctx)).open(o); await t2.send(b);
+  await t.until(async () => (await t.events()).length && (await t2.events()).length, "both ended"); const ends = [...(await t.events()), ...(await t2.events())].map((e) => e.reason || e.type).sort(); eq(ends, ["done", "over_budget"], "ends"); eq([S.objects.size, S.uploads.size], [1, 0], "objects, leftovers");
+};
+T["B89 cancel while it waits for the line, then again: clean start"] = async (t) => {
+  await t.open(small()); const f = sparse("cw.zip", 40 * MB); S.faults = [{ op: "part", drop: "before", skip: 2 }]; await t.send(f); await t.until(async () => /continues by itself/.test(await t.text()), "waits"); await t.page.click(".uppy-StatusBar-actionCircleBtn[title=Cancel], .uppy-StatusBar-actionCircleBtn[aria-label=Cancel]", { timeout: 5000 });
+  await t.until(() => S.uploads.size === 0, "aborted"); S.faults = []; await sleep(1500); eq((await t.events()).length, 0, "events"); await t.send(f); await t.done(); whole(f);
+};
+T["B90 pause while it waits for the line, then go on"] = async (t) => {
+  await t.open(small()); const f = sparse("pw.zip", 40 * MB); S.faults = [{ op: "part", drop: "before", skip: 2 }]; await t.send(f); await t.until(async () => /continues by itself/.test(await t.text()), "waits"); const b = ".uppy-StatusBar-actionCircleBtn >> nth=0"; await t.page.click(b); S.faults = []; await sleep(2500); await t.page.click(b); await t.done(); whole(f); eq(S.count("create"), 1, "creates");
+};
+T["B91 offline before the start: goes by itself once back"] = async (t) => { await t.open(small()); const f = sparse("ob.zip", 20 * MB); await t.pick(f); await t.offline(true); await t.start(); await sleep(2000); eq((await t.events()).length, 0, "events"); await t.offline(false); await t.done(); whole(f); };
+T["B92 a wrong link: a sentence at once, no retry"] = async (t) => { await t.open(); await t.page.evaluate(() => { up.destroy(); up = FileUpload.mount("#drop", { endpoint: endpoint.replace(/.\/s3$/, (m) => (m[0] === "A" ? "B" : "A") + "/s3") }); }); await t.send(sparse("wrong.pdf", MB)); const e = await t.failed(5000); ok(["bad_signature", "malformed"].includes(e.reason), e.reason); ok(/Reload it/.test(await t.text()), "says what to do"); eq(S.log.length, 0, "requests"); };
+T["B93 a script in an SVG or HTML file does not run in the page"] = async (t) => { await t.open(); const evil = '<svg xmlns="http://www.w3.org/2000/svg" onload="parent.hit=1;window.hit=1"><script>window.hit=1;parent.hit=1</script></svg>'; await t.send([{ name: "x.svg", mimeType: "image/svg+xml", buffer: Buffer.from(evil) }, { name: "<img src=x onerror=window.hit=1>.html", mimeType: "text/html", buffer: Buffer.from("<script>window.hit=1</script>") }]); await t.done(2); await sleep(500); eq(await t.page.evaluate(() => window.hit === undefined), true, "nothing ran"); };
+T["B94 the file is emptied between choosing and Upload"] = async (t) => { await t.open(small({ options: FAST })); const f = sparse("emptied.zip", 12 * MB); await t.pick(f); await sleep(1100); fs.truncateSync(f, 0); await t.start(); eq((await t.failed()).reason, "file_changed", "reason"); eq(S.objects.size, 0, "objects"); };
+T["B95 an empty file among others in the one-step mode"] = async (t) => { await t.open(small({ options: { mode: "dragdrop" } })); await t.pick([sparse("e.txt", 0), sparse("big.zip", 12 * MB), sparse("s.pdf", MB)]); await t.done(3); eq([...S.objects.values()].map((o) => o.size).sort((a, b) => a - b), [0, MB, 12 * MB], "sizes"); };
+T["B96 sizes on the edge: the limit itself, one byte more, a whole number of parts"] = async (t) => { for (const [size, puts, parts] of [[5 * MB, 1, 0], [5 * MB + 1, 0, 1], [16 * MB, 0, 2], [16 * MB + 1, 0, 3]]) { S.reset(); await t.open(small()); const f = sparse("edge.bin", size); await t.send(f); await t.done(); whole(f); eq([S.count("put"), S.count("part")], [puts, parts], `requests at ${size}`); } };
+T["B97 two drop zones on one page, the same file in both"] = async (t) => {
+  await t.open(small()); await t.page.evaluate(() => { const d = document.createElement("div"); d.id = "drop2"; document.body.appendChild(d); window.up2 = FileUpload.mount(d, { endpoint, multipartFrom: 5 * 1024 * 1024 }); }); const f = sparse("both.zip", 40 * MB); S.delay = 100;
+  await t.page.setInputFiles("#drop input[type=file] >> nth=0", f); await t.page.setInputFiles("#drop2 input[type=file] >> nth=0", f); await t.page.click("#drop .uppy-StatusBar-actionBtn--upload"); await t.page.click("#drop2 .uppy-StatusBar-actionBtn--upload"); await t.done(2); whole(f, 2); eq(S.uploads.size, 0, "left over");
+};
+T["B98 leaving after it is done: no question"] = async (t) => { await t.open(small()); await t.send(sparse("bye.zip", 12 * MB)); await t.done(); let asked = 0; t.page.on("dialog", () => asked++); await t.page.goto("about:blank"); eq(asked, 0, "asked"); };
+T["B99 our own server restarts just as the parts are to be joined"] = async (t) => { await t.open(small()); const f = sparse("join.zip", 20 * MB); let n = 0; await t.page.route("**/s3/complete", (r) => (n++ < 2 ? r.fulfill({ status: 502, contentType: "text/html", body: "<html></html>" }) : r.continue())); await t.send(f); await t.done(); whole(f); eq(S.count("part"), 3, "parts"); };
+T["B100 half an upload from the released version goes on in this one"] = async (t) => {
+  const old = require("child_process").execFileSync("git", ["show", `${process.env.E2E_OLD || "1358381"}:odoo_open_file_upload/web/upload.js`], { cwd: ROOT }).toString();
+  await t.page.route("**/upload.js", (r) => r.fulfill({ contentType: "text/javascript", body: old })); await t.open(small()); const f = sparse("upgrade.zip", 120 * MB); S.delay = 300; await t.send(f); await t.until(() => S.count("part") >= 9, "parts");
+  await t.page.unroute("**/upload.js"); await t.open(small()); await sleep(1000); const there = [...S.uploads.values()][0].parts.size; S.log = []; S.delay = 0; await t.send(f); await t.done(); whole(f); eq([S.count("create"), S.count("part")], [0, 15 - there], "only what was missing");
+};
 
 (async () => {
   await new Promise((r) => S.server.listen(PORT + 1, "127.0.0.1", r));

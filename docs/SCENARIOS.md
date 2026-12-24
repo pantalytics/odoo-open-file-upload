@@ -106,6 +106,34 @@ signatures, clocks, lengths and parts), `http` a test against a real local serve
 | B77 | product | a page that destroys the drop zone in its error handler keeps the parts | nothing aborted, then only the missing parts | browser |
 | B78 | product | a page that destroys the drop zone in its done handler loses nothing | no abort, the object is there | browser |
 
+## Not final, full, and two at once
+
+| Id | Who | What | Expected | How |
+|---|---|---|---|---|
+| B80 | slow line | the bucket gives up on a starved part (400 RequestTimeout) | goes on, one upload, done | browser |
+| B81 | slow line | the same on a single PUT | goes on, done | browser |
+| B82 | person | the bucket's disk is full (507) | `storage_full` at once, a sentence; Retry works when there is room | browser |
+| B83 | phone | the bucket's quota is used up (403 QuotaExceeded) | same, page fits 390 | browser |
+| B84 | person | a PUT arrived, its answer was lost, five times | stored once, counted once | browser |
+| B85 | person | the line goes down right after a PUT arrived | done, stored once | browser |
+| B86 | person | a lost answer, then the URL ran out | signed again, done; the first copy may stay for the lifecycle rule | browser |
+| B87 | person | complete answers 200 with an error in it | asked again, done | browser |
+| B88 | two tabs | two files, room for one | the first whole, the second `over_budget`, nothing left over | browser |
+| B89 | person | cancel while it waits for the line, then again | clean start | browser |
+| B90 | person | pause while it waits for the line, then go on | done, one upload | browser |
+| B91 | person | offline before the start | goes by itself once back | browser |
+| B92 | person | a damaged link (token) | a sentence at once, no retry, nothing sent | browser |
+| B93 | attacker | a script in an SVG, or in a file's name | does not run in the page | browser |
+| B94 | person | the file is emptied between choosing and Upload | `file_changed`, nothing stored | browser |
+| B95 | person | an empty file among others in the one-step mode | three objects, one of 0 bytes | browser |
+| B96 | person | sizes on the edge of one PUT, and of a whole number of parts | whole, no empty part | browser |
+| B97 | person | two drop zones on one page, the same file in both | two whole objects | browser |
+| B98 | person | leaves after it is done | no question | browser |
+| B99 | person | our server restarts just as the parts are to be joined | done, no part twice | browser |
+| B100 | product | half an upload from 0.1.3, then this version | only the missing parts | browser |
+| B101 | two tabs | two files are joined in the same instant, room for one | both done, over the total; the product's `check` refuses (README) | ✗ by design; seen once |
+| B102 | person | the line dies without a word: no error, no offline | waits as long as the system does, then goes on | ✗ not run; pause and go on sends it again |
+
 ## Tokens and seals
 
 | Id | Who | What | Expected | How |
@@ -145,6 +173,9 @@ signatures, clocks, lengths and parts), `http` a test against a real local serve
 | S31 | worker | an answer is cut off, or no HTTP at all | `unreachable` | http `test_an_answer_cut_short_is_unreachable` |
 | S32 | worker | bucket is down, or is not there | `unreachable`, `not_found` | http `test_unreachable`, `test_missing_bucket_is_not_found` |
 | S33 | worker | goes on at an offset | the rest of the bytes | http `test_presigned_put_get_range_stream_delete` |
+| S34 | worker | one request of a large zip member breaks, or meets a busy bucket | sent again, the member whole | unit `test_a_break_half_way_a_large_member_is_tried_again` |
+| S35 | worker | the bucket stays away, or refuses | its reason, after four tries; a refusal at once | unit `test_a_break_that_lasts_and_a_refusal_are_raised` |
+| S36 | person | an empty file as a zip, over a link | `not_a_zip` | http `test_an_empty_file_behind_a_link_is_not_a_zip` |
 
 ## Zips from strangers
 

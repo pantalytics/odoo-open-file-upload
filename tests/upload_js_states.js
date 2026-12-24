@@ -108,6 +108,22 @@ const scenarios = {
     for (let i = 0; i < 6; i++) { up.emit("upload-error", f, network()); await tick(); up.emit("s3-multipart:part-uploaded", f); }
   },
   async raw_text() { const f = up.add("a", MB); await up.begin("a"); up.emit("upload-error", f, new TypeError("x is not a function")); out.last = line.textContent; },
+  async bucket_says() {
+    // Uppy's error for each answer: does it go on, and what is said if not.
+    const xml = (code) => ({ body: `<Error><Code>${code}</Code></Error>` });
+    out.said = [];
+    for (const error of [{ status: 400, ...xml("RequestTimeout") }, { status: 400, serviceCode: "RequestTimeout" }, { status: 409, ...xml("OperationAborted") }, { status: 408 }, { status: 507 }, { status: 403, ...xml("QuotaExceeded") }, { status: 400, ...xml("InvalidPart") }]) {
+      const f = up.add("a", MB); await up.begin("a"); const before = out.retries;
+      up.emit("upload-error", f, error); out.said.push(out.retries > before ? "goes on" : line.textContent); up.drop("a");
+    }
+  },
+  async put_again() {
+    const f = up.add("a", MB); await up.begin("a"); let n = 0; answer = () => ({ url: "u" + ++n, key: "p/" + n }); out.urls = [];
+    const put = async () => out.urls.push((await s3.signRequest({ method: "PUT", key: "a" })).url);
+    await put(); up.emit("upload-error", f, network()); await put(); // the answer got lost
+    up.emit("upload-error", f, { status: 403 }); await put(); // the URL ran out
+    up.emit("upload-success", f, {});
+  },
   async done_already() {
     const f = up.add("a", 20 * MB); await up.begin("a"); await multipart("a"); out.posts = [];
     answer = () => ({ url: "x", key: "p/k", done: true });

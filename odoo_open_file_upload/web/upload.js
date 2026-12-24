@@ -34,6 +34,7 @@
     malformed: RELOAD,
     too_large: "The file is too large.",
     over_budget: "There is no room left for this file.",
+    storage_full: "The storage is full. Try again later.",
     unreachable: "There is no connection. Try again.",
     file_changed: "The file was changed or moved. Remove it and choose it again.",
     retrying: "Connection lost. The upload continues by itself.",
@@ -79,6 +80,14 @@
     var status = error && error.status;
     if (error && error.code === "NETWORK") return failure("unreachable", messages, true);
     if (typeof status === "number") {
+      // Uppy reads the code only from exactly `application/xml`; the body has it always.
+      var code = error.serviceCode || (/<Code>(\w+)<\/Code>/.exec(error.body || "") || [])[1];
+      // No room in the bucket itself: MinIO's 507, Ceph's 403.
+      if (status === 507 || code === "QuotaExceeded") return failure("storage_full", messages, false);
+      // A 4xx that is about this one try: a slow line starved it, or two crossed.
+      if (status === 408 || code === "RequestTimeout" || code === "OperationAborted") {
+        return failure("bad_response", messages, true);
+      }
       if (status === 404) return failure("not_found", messages, false);
       // 403 is also a URL that ran out while the laptop slept: sign again, twice at most.
       if (status === 401 || status === 403) return failure("denied", messages, 2);
@@ -470,6 +479,9 @@
           type: /^[\x20-\x7e]{1,255}$/.test(file.type || "") ? file.type : "application/octet-stream",
           size: file.size,
         };
+        // The answer to a PUT got lost: send it to the same key, or the file is
+        // stored, and counted, twice.
+        if (req.method === "PUT" && mine.put) return Promise.resolve(mine.put);
         var length = partSize(file.size);
         if (req.method === "POST" && length !== PART_SIZE) ask.partSize = length;
         return post(endpoint, req.method === "PUT" ? "put" : "create", ask, said).then(function (signed) {
@@ -478,6 +490,7 @@
           // the bucket refuses the request.
           // create answers the sealed size every part request must carry.
           mine.key = signed.key;
+          if (req.method === "PUT") mine.put = signed;
           if (signed.sizeSig) sealed.set(signed.key, Object.assign({ id: req.key }, signed));
           return signed;
         });
@@ -574,6 +587,7 @@
       var mine = id && uppy.getFile(id) && jobs.get(id);
       if (!mine) return tell(file, why);
       if (why.done) return finished(id);
+      if (why.again !== true) mine.put = null; // refused: perhaps the URL ran out
       var state = uppy.getFile(id).s3Multipart;
       var gone = why.reason === "not_found";
       // Another person's, another secret's: what this browser remembered is no use here.
