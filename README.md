@@ -307,3 +307,7 @@ test needs `node`. No test reaches beyond localhost.
 Raise `version` in `pyproject.toml` and `__version__`, and merge to main. `release.yml` then tags
 `v<version>`, makes the GitHub release with the built files, and publishes
 the same build to PyPI through trusted publishing (no token in the repo).
+
+## Open source and community
+
+Open File Upload is open source (LGPL-3). Discuss, report issues and contribute on GitHub: [repository](https://github.com/pantalytics/odoo-open-file-upload), [issues](https://github.com/pantalytics/odoo-open-file-upload/issues), [discussions](https://github.com/pantalytics/odoo-open-file-upload/discussions), [pull requests](https://github.com/pantalytics/odoo-open-file-upload/pulls), [CONTRIBUTING.md](https://github.com/pantalytics/odoo-open-file-upload/blob/main/CONTRIBUTING.md). This repository has no Odoo addon module, so the Community page lives on GitHub only.
